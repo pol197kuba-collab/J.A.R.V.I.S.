@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { deriveLessons, MIN_CASES, type LessonInput } from "./lessons";
+import {
+  deriveLessons,
+  lessonMeta,
+  lessonsOfPrediction,
+  MIN_CASES,
+  parseLessonText,
+  type LessonInput,
+} from "./lessons";
 
 const NOW = Date.parse("2026-10-16T12:00:00Z");
 const DAY = 86_400_000;
@@ -227,5 +234,57 @@ describe("punkt odniesienia z rynku, bez sprzeczności, histereza", () => {
     // Ten sam dzisiejszy poziom bez historii — za słaby na nowy wniosek.
     const flatOld = Array.from({ length: 40 }, (_, i) => row(2 + i, -0.0875));
     expect(pnlUp(flatOld)).toBeUndefined();
+  });
+});
+
+describe("parseLessonText — historia wniosków bez lessons_meta", () => {
+  it("każdy zbudowany wniosek da się odtworzyć ze zdania (ten sam klucz)", () => {
+    const rows = [
+      ...series(
+        69,
+        (i) => (i < 5 ? { outcome: "hit", actualChangePct: 4 } : { actualChangePct: -2.5 }),
+        ["BTC", "ETH", "SOL"],
+      ),
+      ...series(40, { direction: "flat", actualChangePct: 4, regime: "downtrend" }, [
+        "XRP",
+        "DOGE",
+      ]),
+      ...series(
+        30,
+        { direction: "down", actualChangePct: -5, outcome: "hit", regime: "downtrend" },
+        ["AAPL.US", "NVDA.US"],
+      ),
+    ];
+    const lessons = deriveLessons(rows, NOW);
+    expect(lessons.length).toBeGreaterThan(2);
+    const kinds = new Set(lessons.map((l) => l.kind));
+    expect(kinds.size).toBeGreaterThan(1);
+    for (const l of lessons) {
+      const parsed = parseLessonText(l.textPl);
+      expect(parsed, l.textPl).not.toBeNull();
+      expect(parsed?.key).toBe(l.key);
+      expect(parsed?.sign).toBe(l.sign);
+      expect(parsed?.cases).toBe(l.cases);
+      expect(parsed?.weeks).toBe(l.weeks);
+    }
+  });
+
+  it("zdanie w obcym formacie → null, nie zgadujemy", () => {
+    expect(parseLessonText("Kupuj tanio, sprzedawaj drogo.")).toBeNull();
+    expect(
+      parseLessonText("Sytuacja „księżyc w pełni”: prognozy wzrostu trafiły 1 z 2 razy"),
+    ).toBeNull();
+  });
+
+  it("lessonsOfPrediction: lessons_meta ma pierwszeństwo, bez niej — odtworzenie ze zdań", () => {
+    const [l] = deriveLessons(series(69, { actualChangePct: -2.5 }, ["BTC", "ETH", "SOL"]), NOW);
+    expect(l).toBeDefined();
+    const fromMeta = lessonsOfPrediction([l.textPl], [lessonMeta(l)]);
+    expect(fromMeta.parsed).toBe(false);
+    expect(fromMeta.lessons[0].key).toBe(l.key);
+    const fromText = lessonsOfPrediction([l.textPl], null);
+    expect(fromText.parsed).toBe(true);
+    expect(fromText.lessons[0].key).toBe(l.key);
+    expect(lessonsOfPrediction(null, null).lessons).toEqual([]);
   });
 });

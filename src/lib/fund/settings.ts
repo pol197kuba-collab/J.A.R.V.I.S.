@@ -7,6 +7,7 @@
 // na regułach domyślnych — inaczej porównanie z nimi przestałoby cokolwiek
 // mówić. Zmiana ustawień = przeliczenie całej gry od dnia startu.
 
+import { parseSymbolList, type XtbUniverse } from "@/lib/markets/xtb";
 import { DEFAULT_RULES, type FundRules } from "./engine";
 import type { PlayerKind } from "./players";
 
@@ -36,7 +37,22 @@ export type FundSettings = {
   global: PlayerSettings;
   overrides: Partial<Record<AiPlayer, PlayerSettings>>;
   liveEveryMin: LiveEvery;
+  /**
+   * Na czym grają boty: „xtb” = tylko instrumenty dostępne w XTB
+   * (src/lib/markets/xtb.ts), „all” = cały monitorowany rynek. Działa na
+   * wybór instrumentów do NOWYCH prognoz — historia zostaje bez zmian.
+   */
+  universe: "xtb" | "all";
+  /** Ręczne poprawki listy XTB (symbole z /rynki). */
+  xtbExtra: string[];
+  xtbExclude: string[];
 };
+
+/** Poprawki listy XTB z ustawień w kształcie, który rozumie xtb.ts. */
+export const xtbUniverseOf = (s: FundSettings): XtbUniverse => ({
+  extra: s.xtbExtra,
+  exclude: s.xtbExclude,
+});
 
 /** 31.10.2026 — od tego dnia gra „AI z wnioskami”. */
 export const DEFAULT_START_ON = "2026-10-31";
@@ -53,6 +69,9 @@ export const DEFAULT_FUND_SETTINGS: FundSettings = {
   global: DEFAULT_PLAYER_SETTINGS,
   overrides: {},
   liveEveryMin: 15,
+  universe: "xtb",
+  xtbExtra: [],
+  xtbExclude: [],
 };
 
 // Poziom 3 = dokładnie DEFAULT_RULES (gra sprzed ustawień się nie zmienia).
@@ -133,6 +152,9 @@ export function parseFundSettings(raw: unknown): FundSettings {
     liveEveryMin: ((LIVE_OPTIONS as readonly number[]).includes(live)
       ? live
       : DEFAULT_FUND_SETTINGS.liveEveryMin) as LiveEvery,
+    universe: o.universe === "all" ? "all" : "xtb",
+    xtbExtra: parseSymbolList(o.xtbExtra),
+    xtbExclude: parseSymbolList(o.xtbExclude),
   };
 }
 

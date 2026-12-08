@@ -23,6 +23,7 @@
 import { addDays, horizonEnd, horizonSessions, type Direction } from "@/lib/fund/engine";
 import type { AssetClass } from "@/lib/markets/assets";
 import type { PricePoint } from "@/lib/markets/series";
+import { XTB_INSTRUMENTS } from "@/lib/markets/xtb";
 
 export const ADVISOR_PLAYERS = ["ai_learned", "ai", "ai_7d", "signals"] as const;
 export type AdvisorPlayer = (typeof ADVISOR_PLAYERS)[number];
@@ -125,30 +126,8 @@ export const PORTFOLIO_HINT: Readonly<Record<Grade, string>> = {
   weak: "najwyżej 1% portfela albo pomiń",
 };
 
-const XTB_NAMES: Record<string, string> = {
-  BTC: "BITCOIN",
-  ETH: "ETHEREUM",
-  SOL: "SOLANA",
-  XRP: "RIPPLE",
-  DOGE: "DOGECOIN",
-  ADA: "CARDANO",
-  LTC: "LITECOIN",
-  DOT: "POLKADOT",
-  LINK: "CHAINLINK",
-  BCH: "BITCOINCASH",
-  XLM: "STELLAR",
-  ETC: "ETHEREUMCLASSIC",
-  WIG20: "W20",
-  SPX: "US500",
-  NDX: "US100",
-  XAUUSD: "GOLD",
-  XAGUSD: "SILVER",
-  BRENT: "OIL",
-  NGAS: "NATGAS",
-};
-
-/** Nazwa instrumentu w XTB (akcje i ETF-y mają te same oznaczenia: AAPL.US, PKO.PL). */
-export const xtbName = (symbol: string): string => XTB_NAMES[symbol] ?? symbol;
+/** Nazwa instrumentu w XTB (src/lib/markets/xtb.ts; akcje i ETF-y mają te same oznaczenia: AAPL.US, PKO.PL). */
+export const xtbName = (symbol: string): string => XTB_INSTRUMENTS[symbol]?.ticker ?? symbol;
 
 /**
  * Szacunkowe koszty CFD w XTB: spread za całe zagranie (kupno + sprzedaż)

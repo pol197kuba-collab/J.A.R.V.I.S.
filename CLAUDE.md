@@ -373,6 +373,39 @@ its routes on another provider's map, which is exactly what the HUD look needs.
 - **Quota:** keep TomTom calls cheap — queries refetch every 5 min only while
   the result is live, every 30 min for a planned departure.
 
+## Rynki: diagnoza botów, logi predykcji, XTB (`/rynki`)
+
+Before changing any market bot (typer prompt, lessons, fund rules), **read
+the latest diagnosis first** — it is the evidence base for every fix:
+`market_diagnoses` (one row per day, history kept; `summary_md` is the whole
+report as markdown), the "Diagnoza botów" panel in `/rynki`, or the
+**Market diagnose** workflow (`workflow_dispatch`, modes recompute / latest /
+history; markdown in the job log and summary — readable via `gh api` run
+logs without DB access). Locally: `scripts/market-diagnose.ts`.
+
+- **Engine:** `src/lib/markets/diagnosis.ts` (pure, tested). Runs on the SAME
+  simulation as the fund ranking (`fund.server`: `loadFundData` + `runFund`),
+  so numbers match the UI. Day-by-day mark-to-market per instrument → position
+  episodes → slices (instrument, class, side, regime, exit kind, confidence /
+  leverage); price shocks (≥ 3σ and ≥ 2 %) with that day's headlines; A/B
+  "AI z wnioskami" vs "AI" in zł (decision value = stake by fund rules × move
+  − costs, no stops); value of every lesson; lesson-pool composition;
+  confidence calibration; findings = sentences built from numbers only.
+  Computed nightly after the fund (`markets-daily.ts`, step 5a).
+- **Logs per prediction (keep them):** `market_predictions.features`
+  (`features.ts`: indicators, signal drivers, sentiment, headlines the model
+  saw, its exact input line, rank, XTB flag) and `lessons_meta` +
+  `lesson_version` (structured lessons, `lessons.ts: lessonMeta`). Older rows
+  have only lesson sentences — `parseLessonText` / `lessonsOfPrediction`
+  rebuild them; never delete or rewrite that history. A new field = new
+  `FEATURES_VERSION` / `LESSON_FORMAT_VERSION`, old rows stay readable.
+- **XTB only:** `src/lib/markets/xtb.ts` lists instruments playable on one
+  XTB account (form: akcje / etf / cfd). With fund setting `universe: "xtb"`
+  (default) the typer picks NEW prediction instruments only from it (plus
+  `xtbExtra`, minus `xtbExclude`); past predictions and trades are untouched.
+  The Advisor's `xtbName` reads the same list. The list is not confirmed by
+  XTB — US-listed ETFs are deliberately off by default (no KID for EU retail).
+
 ## Design skills: project rules win
 
 `.claude/skills/` holds third-party design skills (`design-taste-frontend`,

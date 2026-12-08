@@ -16,6 +16,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { saveFundSettings } from "@/lib/fund/fund.functions";
+import { parseSymbolList, XTB_INSTRUMENTS } from "@/lib/markets/xtb";
 import {
   AGGRESSIVENESS_LABEL,
   AI_PLAYERS,
@@ -153,10 +154,16 @@ export function FundSettingsSheet({
 }) {
   const [draft, setDraft] = useState<FundSettings>(settings);
   const [tab, setTab] = useState<Tab>("global");
+  // Pola tekstowe list XTB — parsowane dopiero przy zapisie, żeby dało się
+  // swobodnie pisać przecinki i spacje.
+  const [xtbExtra, setXtbExtra] = useState("");
+  const [xtbExclude, setXtbExclude] = useState("");
   useEffect(() => {
     if (open) {
       setDraft(settings);
       setTab("global");
+      setXtbExtra(settings.xtbExtra.join(", "));
+      setXtbExclude(settings.xtbExclude.join(", "));
     }
   }, [open, settings]);
 
@@ -217,6 +224,51 @@ export function FundSettingsSheet({
               options={LIVE_OPTIONS.map((v) => ({ v, label: v === 0 ? "wył." : `${v} min` }))}
               onChange={(liveEveryMin) => setDraft({ ...draft, liveEveryMin })}
             />
+          </div>
+
+          <div className="min-w-0 space-y-2 border-y border-primary/10 py-3">
+            <Choice
+              name="Na czym grają boty (nowe prognozy)"
+              value={draft.universe}
+              options={[
+                { v: "xtb", label: "tylko XTB" },
+                { v: "all", label: "cały rynek" },
+              ]}
+              onChange={(universe) => setDraft({ ...draft, universe })}
+            />
+            <p className="min-w-0 break-words text-[11px] leading-snug text-muted-foreground">
+              „Tylko XTB”: typer wybiera instrumenty wyłącznie z listy dostępnych w XTB (
+              {Object.keys(XTB_INSTRUMENTS).length}: akcje GPW i USA, indeksy, surowce, waluty i
+              główne kryptowaluty jako CFD), więc ruchy da się przenieść na jedno konto. Działa od
+              dziś w przód — historia zostaje. Lista nie jest potwierdzona przez XTB: dopisz
+              symbole, które widzisz w xStation, i wyklucz te, których tam nie ma.
+            </p>
+            {draft.universe === "xtb" && (
+              <div className="grid grid-cols-2 gap-3">
+                <label className="min-w-0">
+                  <span className="font-display block text-[9px] sm:text-[10px] uppercase tracking-[0.22em] text-muted-foreground">
+                    Dopisz symbole
+                  </span>
+                  <input
+                    value={xtbExtra}
+                    onChange={(e) => setXtbExtra(e.target.value)}
+                    placeholder="np. SOL, SPY.US"
+                    className="mt-1.5 h-8 w-full rounded border border-primary/20 bg-transparent px-2 font-mono text-[12px] text-foreground"
+                  />
+                </label>
+                <label className="min-w-0">
+                  <span className="font-display block text-[9px] sm:text-[10px] uppercase tracking-[0.22em] text-muted-foreground">
+                    Wyklucz symbole
+                  </span>
+                  <input
+                    value={xtbExclude}
+                    onChange={(e) => setXtbExclude(e.target.value)}
+                    placeholder="np. LINK"
+                    className="mt-1.5 h-8 w-full rounded border border-primary/20 bg-transparent px-2 font-mono text-[12px] text-foreground"
+                  />
+                </label>
+              </div>
+            )}
           </div>
 
           <div
@@ -286,7 +338,13 @@ export function FundSettingsSheet({
             <button
               type="button"
               disabled={mutation.isPending}
-              onClick={() => mutation.mutate(draft)}
+              onClick={() =>
+                mutation.mutate({
+                  ...draft,
+                  xtbExtra: parseSymbolList(xtbExtra),
+                  xtbExclude: parseSymbolList(xtbExclude),
+                })
+              }
               className="font-display h-9 border border-primary/50 px-4 text-[10px] sm:text-[11px] uppercase tracking-widest text-primary transition hover:bg-primary/20 disabled:opacity-40"
             >
               {mutation.isPending ? "Przeliczam…" : "Zapisz i przelicz"}

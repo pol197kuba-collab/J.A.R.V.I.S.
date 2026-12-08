@@ -40,6 +40,7 @@ import {
 } from "../src/lib/markets/ingest.server";
 import { evaluateStandingOrders } from "../src/lib/orders/evaluate.server";
 import { recomputeFund } from "../src/lib/fund/fund.server";
+import { recomputeDiagnosis } from "../src/lib/markets/diagnosis.server";
 import { describeKeys, jobModelKeys } from "../src/lib/jobs/modelKeys.server";
 import { notifyNewPlays } from "../src/lib/advisor/notify.server";
 import {
@@ -275,6 +276,22 @@ async function main(): Promise<void> {
     }
   } catch (err) {
     await report("fundusz", err instanceof Error ? err.message : String(err));
+  }
+
+  // ---------- 5a. Diagnoza botów ----------
+  // Po funduszu, na tej samej symulacji: skąd zysk/strata każdego gracza,
+  // co zmieniły wnioski, ile był wart każdy wniosek. Zapis do
+  // market_diagnoses (historia dzień po dniu, /rynki → „Diagnoza botów”).
+  try {
+    const diag = await recomputeDiagnosis(db, ownerId, "job");
+    notice(
+      diag
+        ? `diagnoza: ${diag.report.findings.length} ustaleń, ` +
+            `A/B wniosków ${Math.round(diag.report.ab.deltaPln)} zł (${diag.report.ab.pairs} par)`
+        : "diagnoza: brak prognoz w grze",
+    );
+  } catch (err) {
+    await report("diagnoza", err instanceof Error ? err.message : String(err));
   }
 
   // ---------- 5b. Doradca ----------

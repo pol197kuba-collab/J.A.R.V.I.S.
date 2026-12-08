@@ -115,12 +115,20 @@ export async function loadFundSettings(db: Db, ownerId: string): Promise<FundSet
   return parseFundSettings(data?.settings ?? null);
 }
 
-export async function computeFund(
+/** Dane wejściowe symulacji: prognozy, notowania, zdarzenia na żywo. */
+export type FundData = {
+  predictions: PredictionRow[];
+  closes: Map<string, PricePoint[]>;
+  events: Map<string, LiveEvent[]>;
+  settings: FundSettings;
+};
+
+export async function loadFundData(
   db: Db,
   ownerId: string,
   today = new Date().toISOString().slice(0, 10),
   preloaded?: FundSettings,
-): Promise<FundRun | null> {
+): Promise<FundData | null> {
   const settings = preloaded ?? (await loadFundSettings(db, ownerId));
   type Row = Omit<PredictionRow, "made_on"> & { made_on: string | null; stale: boolean };
   const predictions = await fetchAllPages<Row>((from, to) =>
@@ -199,8 +207,24 @@ export async function computeFund(
     });
     events.set(e.player, list);
   }
+  return { predictions: live, closes, events, settings };
+}
 
-  return buildFund(live, closes, today, events, (player) => rulesForPlayer(settings, player));
+/** Symulacja z wczytanych danych — ta sama dla rankingu i dla diagnozy. */
+export function runFund(data: FundData, today: string): FundRun | null {
+  return buildFund(data.predictions, data.closes, today, data.events, (player) =>
+    rulesForPlayer(data.settings, player),
+  );
+}
+
+export async function computeFund(
+  db: Db,
+  ownerId: string,
+  today = new Date().toISOString().slice(0, 10),
+  preloaded?: FundSettings,
+): Promise<FundRun | null> {
+  const data = await loadFundData(db, ownerId, today, preloaded);
+  return data ? runFund(data, today) : null;
 }
 
 export async function recomputeFund(

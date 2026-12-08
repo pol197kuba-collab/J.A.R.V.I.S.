@@ -77,7 +77,51 @@ export type Lesson = {
   /** Ta sama wartość ściągnięta do punktu odniesienia — ona decyduje o wniosku. */
   shrunkRate: number;
   textPl: string;
+  /**
+   * Tożsamość wniosku: rodzaj|reżim|klasa („*” = wszystkie)|kierunek|wydźwięk.
+   * Stała, gdy zmieniają się liczby w zdaniu — po niej diagnoza łączy wniosek
+   * z prognozami, które go widziały.
+   */
+  key: string;
+  /** +1 = „to działa / zarabia / rynek tak robi”, −1 = „to szkodzi / traci”. */
+  sign: 1 | -1;
 };
+
+/**
+ * Wniosek w formie danych — zapisywany przy prognozie (lessons_meta) obok
+ * zdań, które widział model. Starsze prognozy mają tylko zdania: te
+ * odtwarza parseLessonText.
+ */
+export type LessonMeta = {
+  key: string;
+  kind: Lesson["kind"];
+  regime: string;
+  assetClass: string | null;
+  direction: "up" | "down" | "flat" | null;
+  sign: 1 | -1;
+  cases: number | null;
+  weeks: number | null;
+  rate: number | null;
+  shrunkRate: number | null;
+};
+
+/** Wersja formatu wniosków zapisywanych przy prognozie (lesson_version). */
+export const LESSON_FORMAT_VERSION = 2;
+
+export function lessonMeta(l: Lesson): LessonMeta {
+  return {
+    key: l.key,
+    kind: l.kind,
+    regime: l.regime,
+    assetClass: l.assetClass,
+    direction: l.direction,
+    sign: l.sign,
+    cases: l.cases,
+    weeks: l.weeks,
+    rate: l.rate,
+    shrunkRate: l.shrunkRate,
+  };
+}
 
 const DIRECTION_PL: Record<string, string> = { up: "wzrostu", down: "spadku", flat: "„bez zmian”" };
 const CLASS_PL: Record<string, string> = {
@@ -137,7 +181,7 @@ function scopeLabel(regime: string, assetClass: string | null): string {
   return assetClass ? `${r}, ${CLASS_PL[assetClass] ?? assetClass}` : r;
 }
 
-type Candidate = Lesson & { strength: number; key: string };
+type Candidate = Lesson & { strength: number };
 
 /** Okno wniosków: rozliczone, z reżimem, z ostatnich LESSON_WINDOW_DAYS dni. */
 function windowed(rows: LessonInput[], now: number): LessonInput[] {
@@ -230,6 +274,7 @@ function candidates(recent: LessonInput[], h: number, factor: number): Candidate
           `wobec ${pct(base)} — tak często rynek w tej sytuacji tak kończył, ${weeks} tyg.) — ${verdict}.`,
         strength: Math.abs(deviation) * Math.sqrt(n),
         key: `direction|${regime}|${cls}|${direction}|${deviation < 0 ? "-" : "+"}`,
+        sign: deviation < 0 ? -1 : 1,
       });
     }
   }
@@ -268,6 +313,7 @@ function candidates(recent: LessonInput[], h: number, factor: number): Candidate
           `(${n} obserwacji, ${weeks} tyg.).`,
         strength: (shrunk - BASELINE) * Math.sqrt(n),
         key: `base_rate|${regime}|${cls}|${top}|+`,
+        sign: 1,
       });
     }
   }
@@ -314,6 +360,7 @@ function candidates(recent: LessonInput[], h: number, factor: number): Candidate
           `ostrożnie liczone ${signedPl(shrunk, 1)}%, ${n} przypadków, ${weeks} tyg.) — ${verdict}.`,
         strength: Math.abs(shrunk) * Math.sqrt(n),
         key: `pnl|${regime}|${cls}|${direction}|${shrunk < 0 ? "-" : "+"}`,
+        sign: shrunk < 0 ? -1 : 1,
       });
     }
   }
@@ -385,7 +432,7 @@ export function deriveLessons(
     .filter((l) => fresh.has(l.key) || incumbents.has(l.key))
     .map((l) => (incumbents.has(l.key) ? { ...l, strength: l.strength * INCUMBENT_BONUS } : l));
 
-  return select(pool).map(({ strength: _s, key: _k, ...lesson }) => lesson);
+  return select(pool).map(({ strength: _s, ...lesson }) => lesson);
 }
 
 export type LessonProgress = {
@@ -437,4 +484,121 @@ export function lessonProgress(rows: LessonInput[], now: number = Date.now()): L
     }
   }
   return { settled: recent.length, closest, enoughButRandom };
+}
+
+// ------------------------------------------------- wnioski ze zdań ----
+
+const REGIME_BY_LABEL = new Map(Object.entries(REGIME_LABEL_PL).map(([k, v]) => [v, k]));
+const CLASS_BY_LABEL = new Map(Object.entries(CLASS_PL).map(([k, v]) => [v, k]));
+const DIRECTION_BY_PL = new Map(Object.entries(DIRECTION_PL).map(([k, v]) => [v, k]));
+
+/**
+ * Zdanie wniosku → wniosek w formie danych. Dla prognoz sprzed zapisu
+ * lessons_meta (historia zostaje, tylko uboższa: bez liczb poza zdaniem).
+ * Rozumie dokładnie te szablony, które buduje `candidates`; null = zdanie
+ * w innym formacie (nie zgadujemy).
+ */
+export function parseLessonText(text: string): LessonMeta | null {
+  const scope = /^Sytuacja „([^”]+)”: /.exec(text);
+  if (!scope) return null;
+  const [regimeLabel, classLabel] = scope[1].split(", ");
+  const regime = REGIME_BY_LABEL.get(regimeLabel) ?? null;
+  if (!regime) return null;
+  let assetClass: string | null = null;
+  if (classLabel !== undefined) {
+    assetClass = CLASS_BY_LABEL.get(classLabel) ?? null;
+    if (!assetClass) return null;
+  }
+  const cls = assetClass ?? "*";
+  const rest = text.slice(scope[0].length);
+  const num = (re: RegExp): number | null => {
+    const m = re.exec(rest);
+    return m ? Number(m[1].replace(",", ".")) : null;
+  };
+  const meta = (
+    kind: Lesson["kind"],
+    direction: LessonMeta["direction"],
+    sign: 1 | -1,
+    rate: number | null,
+    shrunkRate: number | null,
+  ): LessonMeta => ({
+    key: `${kind}|${regime}|${cls}|${direction}|${sign < 0 ? "-" : "+"}`,
+    kind,
+    regime,
+    assetClass,
+    direction,
+    sign,
+    cases: num(/(\d+) (?:przypadków|obserwacji)/) ?? num(/z (\d+) razy/),
+    weeks: num(/(\d+) tyg\./),
+    rate,
+    shrunkRate,
+  });
+
+  const dir = /^prognozy (wzrostu|spadku|„bez zmian”) trafiły (\d+) z (\d+) razy/.exec(rest);
+  if (dir) {
+    const direction = DIRECTION_BY_PL.get(dir[1]) as LessonMeta["direction"];
+    const shrunk = num(/ostrożnie liczone (\d+)%/);
+    return meta(
+      "direction",
+      direction,
+      rest.includes("gorzej niż sam rynek") ? -1 : 1,
+      Number(dir[2]) / Number(dir[3]),
+      shrunk === null ? null : shrunk / 100,
+    );
+  }
+  const pnl =
+    /^(kupno po prognozie wzrostu dawało|krótka sprzedaż po prognozie spadku dawała) średnio ([−+]?[\d,]+)%/.exec(
+      rest,
+    );
+  if (pnl) {
+    const signed = (v: string) => Number(v.replace("−", "-").replace(",", "."));
+    const shrunk = /ostrożnie liczone ([−+]?[\d,]+)%/.exec(rest);
+    return meta(
+      "pnl",
+      pnl[1].startsWith("kupno") ? "up" : "down",
+      rest.includes("traci pieniądze") ? -1 : 1,
+      signed(pnl[2]) / 100,
+      shrunk ? signed(shrunk[1]) / 100 : null,
+    );
+  }
+  const base = /cena wzrosła w (\d+)%, została w paśmie w (\d+)%, spadła w (\d+)%/.exec(rest);
+  if (base) {
+    const shares: Array<["up" | "flat" | "down", number]> = [
+      ["up", Number(base[1])],
+      ["flat", Number(base[2])],
+      ["down", Number(base[3])],
+    ];
+    // ta sama kolejność remisów co w candidates (up, flat, down)
+    const [top, share] = shares.reduce((a, b) => (b[1] > a[1] ? b : a));
+    return meta("base_rate", top, 1, share / 100, null);
+  }
+  return null;
+}
+
+/**
+ * Wnioski, które widziała prognoza: z lessons_meta, gdy jest, inaczej
+ * odtworzone ze zdań. `parsed` mówi, ile pochodzi z odtworzenia.
+ */
+export function lessonsOfPrediction(
+  texts: unknown,
+  meta: unknown,
+): { lessons: Array<LessonMeta & { text: string | null }>; parsed: boolean } {
+  const textList = Array.isArray(texts)
+    ? texts.filter((t): t is string => typeof t === "string")
+    : [];
+  if (Array.isArray(meta) && meta.length > 0) {
+    const out = meta.flatMap((m, i) =>
+      m && typeof m === "object" && typeof (m as LessonMeta).key === "string"
+        ? [{ ...(m as LessonMeta), text: textList[i] ?? null }]
+        : [],
+    );
+    return { lessons: out, parsed: false };
+  }
+  return {
+    lessons: textList.flatMap((t) => {
+      const m = parseLessonText(t);
+      return m ? [{ ...m, text: t }] : [];
+    }),
+    parsed: true,
+  };
 }

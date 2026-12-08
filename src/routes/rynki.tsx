@@ -28,6 +28,7 @@ import { OutlookPanel } from "@/components/jarvis/markets/OutlookPanel";
 import { AccuracyPanel } from "@/components/jarvis/markets/AccuracyPanel";
 import { AccuracySummary } from "@/components/jarvis/markets/AccuracySummary";
 import { AiBrainPanel } from "@/components/jarvis/markets/AiBrainPanel";
+import { DiagnosisPanel } from "@/components/jarvis/markets/DiagnosisPanel";
 import { FundPanel } from "@/components/jarvis/markets/FundPanel";
 import { Fold } from "@/components/jarvis/markets/Fold";
 import { InstrumentList } from "@/components/jarvis/markets/InstrumentList";
@@ -590,7 +591,11 @@ function MarketsPage() {
         )}
       </HudPanel>
 
-      <HudPanel index={4} title="MARKET GRID // SKUTECZNOŚĆ" tone="quiet" className="min-w-0 p-5">
+      <HudPanel index={4} title="MARKET GRID // DIAGNOZA BOTÓW" className="min-w-0 p-5">
+        <DiagnosisPanel />
+      </HudPanel>
+
+      <HudPanel index={5} title="MARKET GRID // SKUTECZNOŚĆ" tone="quiet" className="min-w-0 p-5">
         {scoreboard.isLoading ? (
           <EmptyState>Rozliczanie prognoz…</EmptyState>
         ) : scoreboard.data ? (
@@ -605,7 +610,7 @@ function MarketsPage() {
         )}
       </HudPanel>
 
-      <HudPanel index={5} title="MARKET GRID // SZCZEGÓŁY" tone="quiet" className="min-w-0 p-5">
+      <HudPanel index={6} title="MARKET GRID // SZCZEGÓŁY" tone="quiet" className="min-w-0 p-5">
         <Fold
           title={`Typer — prognozy na ${outlook.data?.horizonDays ?? 7} dni`}
           hint={outlook.data ? `${outlook.data.rows.length} instrumentów` : undefined}
