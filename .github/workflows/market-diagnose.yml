@@ -1,0 +1,46 @@
+name: Market diagnose
+
+# Diagnoza botów /rynki na żądanie (src/lib/markets/diagnosis.ts). Ta sama
+# diagnoza liczy się co wieczór w jobie Market Grid i jest w /rynki →
+# „Diagnoza botów”; ten workflow służy do odczytu poza aplikacją — markdown
+# ląduje w podsumowaniu przebiegu i w logu (czyta go też Claude).
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "recompute = przelicz i zapisz dziś; latest = ostatnia zapisana; history = ustalenia z kolejnych dni"
+        type: choice
+        options: [recompute, latest, history]
+        default: recompute
+      json:
+        description: "Pełny raport JSON zamiast markdown"
+        type: boolean
+        default: false
+
+concurrency:
+  group: market-grid
+  cancel-in-progress: false
+
+jobs:
+  diagnose:
+    name: diagnoza botów
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Diagnose
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          JARVIS_OWNER_ID: ${{ secrets.JARVIS_OWNER_ID }}
+        run: >-
+          npx --yes tsx@4.21.0 scripts/market-diagnose.ts
+          ${{ inputs.mode == 'latest' && '--latest' || '' }}
+          ${{ inputs.mode == 'history' && '--history' || '' }}
+          ${{ inputs.json && '--json' || '' }}

@@ -1555,6 +1555,39 @@ export type Database = {
         }
         Relationships: []
       }
+      market_diagnoses: {
+        Row: {
+          as_of: string
+          generated_at: string
+          id: string
+          owner_id: string
+          report: Json
+          summary_md: string
+          trigger: string
+          version: number
+        }
+        Insert: {
+          as_of: string
+          generated_at?: string
+          id?: string
+          owner_id: string
+          report: Json
+          summary_md: string
+          trigger?: string
+          version: number
+        }
+        Update: {
+          as_of?: string
+          generated_at?: string
+          id?: string
+          owner_id?: string
+          report?: Json
+          summary_md?: string
+          trigger?: string
+          version?: number
+        }
+        Relationships: []
+      }
       market_live_events: {
         Row: {
           at: string
@@ -1694,7 +1727,10 @@ export type Database = {
           flat_band_pct: number | null
           horizon_days: number
           id: string
+          features: Json | null
+          lesson_version: number | null
           lessons: Json | null
+          lessons_meta: Json | null
           made_at: string
           made_on: string | null
           model: string | null
@@ -1722,7 +1758,10 @@ export type Database = {
           flat_band_pct?: number | null
           horizon_days: number
           id?: string
+          features?: Json | null
+          lesson_version?: number | null
           lessons?: Json | null
+          lessons_meta?: Json | null
           made_at?: string
           made_on?: string | null
           model?: string | null
@@ -1750,7 +1789,10 @@ export type Database = {
           flat_band_pct?: number | null
           horizon_days?: number
           id?: string
+          features?: Json | null
+          lesson_version?: number | null
           lessons?: Json | null
+          lessons_meta?: Json | null
           made_at?: string
           made_on?: string | null
           model?: string | null

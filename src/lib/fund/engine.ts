@@ -263,7 +263,7 @@ export function horizonEnd(madeOn: string, days: number, assetClass: string): st
 
 // ---------- kursy ----------
 
-class Prices {
+export class Prices {
   private series = new Map<string, PricePoint[]>();
   private exact = new Map<string, Map<string, number>>();
 
@@ -315,7 +315,7 @@ class Prices {
 
 const FX_SYMBOL: Record<string, string> = { USD: "USDPLN", EUR: "EURPLN" };
 
-function fxToPln(prices: Prices, currency: string, date: string): number | null {
+export function fxToPln(prices: Prices, currency: string, date: string): number | null {
   if (currency === "PLN") return 1;
   const pair = FX_SYMBOL[currency];
   return pair ? prices.atOrBefore(pair, date) : null;

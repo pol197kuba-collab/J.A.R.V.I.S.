@@ -40,7 +40,18 @@ import {
 import { fetchAllPages } from "@/lib/db/paginate";
 import { chooseVariant } from "@/lib/darwin/variants.server";
 import { classifyRegime, type MarketRegime } from "./regime";
-import { deriveLessons, LESSON_WINDOW_DAYS, type LessonInput } from "./lessons";
+import {
+  deriveLessons,
+  LESSON_FORMAT_VERSION,
+  LESSON_WINDOW_DAYS,
+  lessonMeta,
+  type LessonInput,
+  type LessonMeta,
+} from "./lessons";
+import { buildFeatures, type PredictionFeatures } from "./features";
+import { isXtbTradable } from "./xtb";
+import { loadFundSettings } from "@/lib/fund/fund.server";
+import { parseFundSettings, xtbUniverseOf } from "@/lib/fund/settings";
 import { createModelBudget } from "./budget";
 import { CONTROL_HORIZON_DAYS, PRIMARY_HORIZON_DAYS } from "./forecast.server";
 import { horizonEnd } from "@/lib/fund/engine";
@@ -132,6 +143,11 @@ export type OutlookRow = {
   scored: boolean;
   /** Reżim rynku w chwili prognozy (regime.ts); null przy zbyt krótkiej serii. */
   regime: MarketRegime | null;
+  /**
+   * Migawka wejścia prognozy (features.ts) — zapisywana przy prognozie, żeby
+   * diagnoza mogła po fakcie sprawdzić, na czym ją oparto.
+   */
+  features?: PredictionFeatures;
   /** Werdykt modelu — null, gdy nie ma klucza albo model zawiódł. */
   ai: AiRow | null;
   /**
@@ -429,7 +445,8 @@ export async function buildOutlook(
 
   // Import dynamiczny, jak przy quotes.server/news.server: trzyma klucze
   // i wywołania modelu poza bundlem klienta.
-  const { forecastWithModel, TYPER_BASELINE, TYPER_SLUG } = await import("./forecast.server");
+  const { forecastWithModel, describeForModel, TYPER_BASELINE, TYPER_SLUG } =
+    await import("./forecast.server");
 
   const prepared = assets.flatMap((asset) => {
     const points = normalizeSeries(pointsBySymbol.get(asset.symbol) ?? []);
@@ -472,7 +489,20 @@ export async function buildOutlook(
       Math.abs(b.technical.score) - Math.abs(a.technical.score) ||
       Number(watchSet.has(b.asset.symbol)) - Number(watchSet.has(a.asset.symbol)),
   );
-  const chosen = new Set(ranked.slice(0, MODEL_INSTRUMENTS).map((p) => p.asset.symbol));
+  // Tylko XTB (ustawienia funduszu, domyślnie włączone): do prognoz idą
+  // wyłącznie instrumenty, którymi da się zagrać na jednym koncie w XTB —
+  // ruchy Doradcy i funduszu dają się wtedy przenieść 1:1. Od dziś w przód:
+  // prognozy sprzed zmiany zostają w historii. Błąd odczytu ustawień =
+  // domyślne (też XTB), prognoza nie może przez to paść.
+  const fundSettings = await loadFundSettings(supabase, userId).catch(() =>
+    parseFundSettings(null),
+  );
+  const xtbUniverse = xtbUniverseOf(fundSettings);
+  const tradable = (symbol: string) =>
+    fundSettings.universe === "all" || isXtbTradable(symbol, xtbUniverse);
+  const chosenList = ranked.filter((p) => tradable(p.asset.symbol)).slice(0, MODEL_INSTRUMENTS);
+  const rankOf = new Map(chosenList.map((p, i) => [p.asset.symbol, i + 1]));
+  const chosen = new Set(rankOf.keys());
   const forModel = prepared.filter((p) => chosen.has(p.asset.symbol));
   const useModel =
     (record || opts.callModel === true) && Boolean(keys.anthropicApiKey || keys.geminiApiKey);
@@ -541,6 +571,20 @@ export async function buildOutlook(
   const rows: OutlookRow[] = prepared.map((input) => {
     const combined = combineOutlook(input.technical, input.sentimentScore, input.sentimentItems);
     const idx = modelIdx.get(input.asset.symbol);
+    const features = buildFeatures({
+      technical: input.technical,
+      sentimentScore: input.sentimentScore,
+      sentimentItems: input.sentimentItems,
+      combined: {
+        score: combined.score,
+        direction: combined.direction,
+        confidence: combined.confidence,
+      },
+      headlines: input.headlines,
+      rank: rankOf.get(input.asset.symbol) ?? null,
+      modelLine: idx === undefined ? null : describeForModel(input),
+      xtb: isXtbTradable(input.asset.symbol, xtbUniverse),
+    });
     const verdict = idx === undefined ? undefined : forecast.verdicts[idx];
     const learnedVerdict = idx === undefined ? undefined : learned?.verdicts[idx];
     return {
@@ -561,6 +605,7 @@ export async function buildOutlook(
       controlBandPct: input.controlBandPct,
       scored: idx !== undefined,
       regime: input.regime,
+      features,
       // Werdykt „ai" istnieje tylko wtedy, gdy model faktycznie
       // odpowiedział — inaczej podpisalibyśmy arytmetykę nazwą modelu.
       ai:
@@ -594,7 +639,13 @@ export async function buildOutlook(
       userId,
       rows.filter((r) => r.scored),
       forecast.model,
-      learned?.model ? { model: learned.model, lessons: lessons.map((l) => l.textPl) } : null,
+      learned?.model
+        ? {
+            model: learned.model,
+            lessons: lessons.map((l) => l.textPl),
+            meta: lessons.map(lessonMeta),
+          }
+        : null,
       variant?.id ?? null,
     );
   }
@@ -637,7 +688,7 @@ async function recordPredictions(
   userId: string,
   rows: OutlookRow[],
   model: string | null,
-  learned: { model: string; lessons: string[] } | null = null,
+  learned: { model: string; lessons: string[]; meta: LessonMeta[] } | null = null,
   /** Wariant Darwina, który napisał prognozy modelu (ai i ai_learned). */
   variantId: string | null = null,
 ): Promise<void> {
@@ -681,6 +732,7 @@ async function recordPredictions(
     price_at_prediction: row.lastPrice,
     technical_score: row.technicalScore,
     sentiment_score: row.sentimentScore,
+    features: (row.features ?? null) as unknown as Json,
   });
 
   // Sygnały: tylko horyzont główny — arytmetyka nie ma osobnego zdania o
@@ -737,6 +789,9 @@ async function recordPredictions(
         // Które wnioski widział model — bez tego nie da się później
         // ocenić, co faktycznie pomogło, a co zaszkodziło.
         lessons: learned.lessons as unknown as Json,
+        // Te same wnioski w formie danych — diagnoza łączy je z wynikiem.
+        lessons_meta: learned.meta as unknown as Json,
+        lesson_version: LESSON_FORMAT_VERSION,
       })
     : [];
 

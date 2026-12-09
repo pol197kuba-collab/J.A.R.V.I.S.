@@ -78,3 +78,14 @@ describe("fund settings", () => {
     expect(liveRunDue(null, now, 0)).toBe(false);
   });
 });
+
+describe("parseFundSettings — instrumenty XTB", () => {
+  it("domyślnie tylko XTB, poprawki listy jako czyste symbole", () => {
+    expect(parseFundSettings(null).universe).toBe("xtb");
+    const p = parseFundSettings({ universe: "all", xtbExtra: "sol, spy.us", xtbExclude: ["link"] });
+    expect(p.universe).toBe("all");
+    expect(p.xtbExtra).toEqual(["SOL", "SPY.US"]);
+    expect(p.xtbExclude).toEqual(["LINK"]);
+    expect(parseFundSettings({ universe: "kosmos" }).universe).toBe("xtb");
+  });
+});
