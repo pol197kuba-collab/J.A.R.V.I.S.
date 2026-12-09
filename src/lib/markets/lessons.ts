@@ -15,6 +15,20 @@
 //   promptu, a wnioski raz wprowadzone trzymają się z histerezą;
 // - liczone jest tylko okno ostatnich dni (LESSON_WINDOW_DAYS), bo rynek
 //   zmienia charakter, a wniosek z września nie musi obowiązywać w grudniu.
+//
+// POPRAWKI PO DIAGNOZIE 2026-12-09 (market_diagnoses; „AI z wnioskami” −4,7%
+// przy AI +18,5%):
+// - wnioski tylko z prognoz AI bez wniosków (loadLessonInputs: source „ai”),
+//   jedna obserwacja na instrument i dzień — wcześniej ta sama sytuacja
+//   liczyła się ×2,6 (sygnały + AI + własne prognozy „z wnioskami” = pętla);
+// - bez wniosków „co rynek robił” (base_rate) — w diagnozie najdroższe
+//   (−169 tys. i −100 tys. zł wartości decyzji), pchały model do „bez zmian”;
+// - wnioski sprzeczne ze sobą (ten sam kierunek z innym wydźwiękiem, oba
+//   kierunki „działają”) nie idą razem — zostaje mocniejszy, wnioski w zł
+//   mają pierwszeństwo;
+// - wniosek, którego wynik z ostatnich FLIP_DAYS dni ma odwrotny znak,
+//   zostaje wycofany (rynek się obrócił — 23.11 NVIDIA +31%, a wnioski
+//   nadal kazały grać spadki).
 // Czysta logika, bez I/O.
 import { DEFAULT_RULES } from "@/lib/fund/engine";
 import { assetBySymbol, type AssetClass } from "./assets";
@@ -46,6 +60,10 @@ export const HOLD_DAYS = 7;
 export const HOLD_FACTOR = 0.5;
 /** Premia siły działającego wniosku przy wyborze miejsc w prompcie. */
 export const INCUMBENT_BONUS = 1.5;
+/** Okno sprawdzenia, czy wniosek się nie obrócił (dni od prognozy). */
+export const FLIP_DAYS = 7;
+/** Od ilu przypadków z okna FLIP_DAYS obrót wycofuje wniosek. */
+export const FLIP_MIN_CASES = 5;
 
 export type LessonInput = {
   symbol: string;
@@ -147,7 +165,7 @@ const signedPl = (v: number, digits: number): string =>
   })}`;
 
 /** Koszt zagrania tam i z powrotem (prowizja ×2 + pełny spread), w %. */
-function roundTripCostPct(symbol: string): number {
+export function roundTripCostPct(symbol: string): number {
   const cls = assetBySymbol(symbol)?.assetClass as AssetClass | undefined;
   const spread = cls ? DEFAULT_RULES.spreadByClass[cls] : DEFAULT_RULES.spreadByClass.equity;
   return (2 * DEFAULT_RULES.commissionRate + spread) * 100;
@@ -232,10 +250,20 @@ function marketBaselines(unique: LessonInput[]): (key: string, direction: string
  * MIN_PNL_PCT) — 1 = pełne progi dla nowego wniosku, mniej = progi
  * podtrzymania wniosku, który już działał (histereza).
  */
-function candidates(recent: LessonInput[], h: number, factor: number): Candidate[] {
+function candidates(
+  windowRows: LessonInput[],
+  h: number,
+  factor: number,
+  now: number,
+): Candidate[] {
   const lessons: Candidate[] = [];
-  const unique = uniqueObservations(recent);
-  const baseline = marketBaselines(unique);
+  // Jedna obserwacja na instrument i dzień — także dla wniosków o prognozach.
+  const recent = uniqueObservations(windowRows);
+  const baseline = marketBaselines(recent);
+  const flipSince = now - FLIP_DAYS * 86_400_000;
+  const lastDays = (group: LessonInput[]) => group.filter((r) => Date.parse(r.madeAt) >= flipSince);
+  const tradePct = (r: LessonInput, direction: string) =>
+    (direction === "up" ? r.actualChangePct : -r.actualChangePct) - roundTripCostPct(r.symbol);
 
   // 1) Jak wypada dany kierunek w danej sytuacji — wszystkie klasy razem i per
   //    klasa — wobec tego, jak często rynek sam tak się zachowywał.
@@ -254,6 +282,12 @@ function candidates(recent: LessonInput[], h: number, factor: number): Candidate
       const shrunk = (hits + PRIOR_WEIGHT * base) / (n + PRIOR_WEIGHT);
       const deviation = shrunk - base;
       if (Math.abs(deviation) < MIN_DEVIATION * factor) continue;
+      // Obrót: w ostatnich dniach ten typ prognozy wypada po drugiej stronie rynku.
+      const last = lastDays(group);
+      if (last.length >= FLIP_MIN_CASES) {
+        const lastDev = last.filter((r) => r.outcome === "hit").length / last.length - base;
+        if (lastDev !== 0 && Math.sign(lastDev) !== Math.sign(deviation)) continue;
+      }
       const assetClass = cls === "*" ? null : cls;
       const verdict =
         deviation < 0
@@ -279,44 +313,9 @@ function candidates(recent: LessonInput[], h: number, factor: number): Candidate
     }
   }
 
-  // 2) Co rynek faktycznie robił w danej sytuacji — niezależnie od tego, co
-  //    przewidywaliśmy.
-  for (const keyOf of [
-    (r: LessonInput) => `${r.regime}|*`,
-    (r: LessonInput) => `${r.regime}|${classOf(r.symbol)}`,
-  ]) {
-    for (const [key, { rows: group }] of groupBy(unique, keyOf)) {
-      const [regime, cls] = key.split("|");
-      const n = group.length;
-      const weeks = new Set(group.map((r) => weekOf(r.madeAt))).size;
-      if (n < MIN_CASES || weeks < MIN_WEEKS) continue;
-      const counts = { up: 0, flat: 0, down: 0 };
-      for (const r of group) counts[realized(r)] += 1;
-      const [top, topCount] = (Object.entries(counts) as Array<[keyof typeof counts, number]>).sort(
-        (a, b) => b[1] - a[1],
-      )[0];
-      const shrunk = shrink(topCount, n);
-      if (shrunk - BASELINE < MIN_DEVIATION * factor) continue;
-      const assetClass = cls === "*" ? null : cls;
-      lessons.push({
-        kind: "base_rate",
-        regime,
-        assetClass,
-        direction: top,
-        cases: n,
-        weeks,
-        rate: topCount / n,
-        shrunkRate: shrunk,
-        textPl:
-          `Sytuacja „${scopeLabel(regime, assetClass)}”: po ${h} ${h === 1 ? "dniu" : "dniach"} cena wzrosła w ${pct(counts.up / n)}, ` +
-          `została w paśmie w ${pct(counts.flat / n)}, spadła w ${pct(counts.down / n)} przypadków ` +
-          `(${n} obserwacji, ${weeks} tyg.).`,
-        strength: (shrunk - BASELINE) * Math.sqrt(n),
-        key: `base_rate|${regime}|${cls}|${top}|+`,
-        sign: 1,
-      });
-    }
-  }
+  // 2) „Co rynek robił” (base_rate) — wycofane po diagnozie 2026-12-09:
+  //    opis rynku bez wyniku zagrania pchał model do „bez zmian” i do gry
+  //    z trendem tuż przed obrotem. Rodzaj zostaje w typach dla historii.
 
   // 3) Ile dawało zagranie prognozy w funduszu — w złotówkach, po kosztach.
   for (const keyOf of scopes) {
@@ -326,16 +325,16 @@ function candidates(recent: LessonInput[], h: number, factor: number): Candidate
       const n = group.length;
       const weeks = new Set(group.map((r) => weekOf(r.madeAt))).size;
       if (n < MIN_CASES || weeks < MIN_WEEKS) continue;
-      const sum = group.reduce(
-        (s, r) =>
-          s +
-          (direction === "up" ? r.actualChangePct : -r.actualChangePct) -
-          roundTripCostPct(r.symbol),
-        0,
-      );
+      const sum = group.reduce((s, r) => s + tradePct(r, direction), 0);
       const mean = sum / n;
       const shrunk = sum / (n + PRIOR_WEIGHT);
       if (Math.abs(shrunk) < MIN_PNL_PCT * factor) continue;
+      // Obrót: w ostatnich dniach to zagranie daje wynik o odwrotnym znaku.
+      const last = lastDays(group);
+      if (last.length >= FLIP_MIN_CASES) {
+        const lastMean = last.reduce((s, r) => s + tradePct(r, direction), 0) / last.length;
+        if (lastMean !== 0 && Math.sign(lastMean) !== Math.sign(shrunk)) continue;
+      }
       const assetClass = cls === "*" ? null : cls;
       const action =
         direction === "up"
@@ -367,33 +366,59 @@ function candidates(recent: LessonInput[], h: number, factor: number): Candidate
   return lessons;
 }
 
+/** Czy zakresy wniosków się nakładają: ten sam reżim, klasa ta sama albo „wszystkie”. */
+const overlaps = (a: Lesson, b: Lesson): boolean =>
+  a.regime === b.regime &&
+  (a.assetClass === null || b.assetClass === null || a.assetClass === b.assetClass);
+
 /**
- * Wniosek o trafności, który kłóci się z wnioskiem w złotówkach o tej samej
- * sytuacji, nie trafia do promptu. Fundusz liczy się w złotówkach: gdy krótka
- * sprzedaż w trendzie spadkowym zarabia, zdanie „«bez zmian» trafia częściej”
- * ciągnęło model do braku pozycji (0 zł). Gdy zagranie traci, „bez zmian”
- * zostaje — wtedy nie ma sprzeczności. Wniosek w zł o całej sytuacji
- * (wszystkie klasy) wycisza też wnioski o trafności per klasa.
+ * Wnioski, które razem w prompcie dawałyby modelowi sprzeczne polecenia:
+ * - o tym samym kierunku z innym wydźwiękiem („spadki trafiają gorzej” i
+ *   „short zarabia”) — wniosek w zł mówi więcej, bo fundusz liczy złotówki;
+ * - oba kierunki naraz „działają” (wzrosty i spadki) — to szum, nie wiedza;
+ * - „bez zmian” działa, a zagranie w tej sytuacji zarabia — brak pozycji to
+ *   oddane pieniądze (stary przypadek, z czasów wniosków o trafności).
  */
-function contradicts(pnl: Lesson, l: Lesson): boolean {
-  return (
-    l.kind === "direction" &&
-    l.regime === pnl.regime &&
-    (pnl.assetClass === null || pnl.assetClass === l.assetClass) &&
-    // ten sam kierunek — wniosek w zł mówi więcej; „bez zmian” — tylko gdy
-    // zagranie zarabia (wtedy brak pozycji to oddane pieniądze)
-    (l.direction === pnl.direction || (l.direction === "flat" && pnl.shrunkRate > 0))
-  );
+export function conflicts(a: Lesson, b: Lesson): boolean {
+  if (!overlaps(a, b)) return false;
+  if (a.direction === b.direction) return a.sign !== b.sign;
+  const opposite =
+    (a.direction === "up" && b.direction === "down") ||
+    (a.direction === "down" && b.direction === "up");
+  if (opposite) return a.sign > 0 && b.sign > 0;
+  const [flat, other] = a.direction === "flat" ? [a, b] : b.direction === "flat" ? [b, a] : [];
+  return Boolean(flat && other && flat.sign > 0 && other.kind === "pnl" && other.sign > 0);
 }
 
-/** Wybór do promptu: najpierw wnioski w zł, potem reszta bez sprzecznych z nimi. */
+/**
+ * Wniosek o trafności o kierunku, o którym jest już wniosek w zł obejmujący
+ * tę sytuację — zbędny (zgodny) albo sprzeczny; zł mówi więcej.
+ */
+const coveredByPnl = (pnl: Lesson, l: Lesson): boolean =>
+  pnl.kind === "pnl" &&
+  l.kind === "direction" &&
+  l.regime === pnl.regime &&
+  l.direction === pnl.direction &&
+  (pnl.assetClass === null || pnl.assetClass === l.assetClass);
+
+/**
+ * Wybór do promptu: najpierw wnioski w zł (do MAX_PNL_LESSONS), potem
+ * reszta; każdy kolejny tylko, gdy nie kłóci się z już wybranymi.
+ */
 function select(all: Candidate[]): Candidate[] {
   const byStrength = [...all].sort((a, b) => b.strength - a.strength || a.key.localeCompare(b.key));
-  const pnl = byStrength.filter((l) => l.kind === "pnl").slice(0, MAX_PNL_LESSONS);
-  const rest = byStrength
-    .filter((l) => l.kind !== "pnl" && !pnl.some((p) => contradicts(p, l)))
-    .slice(0, MAX_LESSONS - pnl.length);
-  return [...pnl, ...rest];
+  const chosen: Candidate[] = [];
+  const take = (l: Candidate) => {
+    if (chosen.length >= MAX_LESSONS) return;
+    if (chosen.some((c) => conflicts(c, l) || coveredByPnl(c, l))) return;
+    chosen.push(l);
+  };
+  for (const l of byStrength.filter((x) => x.kind === "pnl")) {
+    if (chosen.length >= MAX_PNL_LESSONS) break;
+    take(l);
+  }
+  for (const l of byStrength.filter((x) => x.kind !== "pnl")) take(l);
+  return chosen;
 }
 
 /**
@@ -407,7 +432,7 @@ function select(all: Candidate[]): Candidate[] {
  * „wczoraj” jest odtwarzany z tych samych wierszy (prognozy rozliczone przed
  * danym dniem: dzień + horyzont), więc funkcja zostaje czysta.
  *
- * @param rows rozliczone, nie-kopie, dowolne źródło
+ * @param rows rozliczone, nie-kopie; od 2026-12 tylko prognozy AI bez wniosków
  * @param now  „teraz" w ms — parametr, żeby test był deterministyczny
  */
 export function deriveLessons(
@@ -423,12 +448,12 @@ export function deriveLessons(
   for (let k = 1; k <= HOLD_DAYS; k++) {
     const t = now - k * DAY;
     const settled = rows.filter((r) => Date.parse(r.madeAt) + h * DAY <= t);
-    for (const l of select(candidates(windowed(settled, t), h, 1))) incumbents.add(l.key);
+    for (const l of select(candidates(windowed(settled, t), h, 1, t))) incumbents.add(l.key);
   }
 
   const recent = windowed(rows, now);
-  const fresh = new Set(candidates(recent, h, 1).map((l) => l.key));
-  const pool = candidates(recent, h, HOLD_FACTOR)
+  const fresh = new Set(candidates(recent, h, 1, now).map((l) => l.key));
+  const pool = candidates(recent, h, HOLD_FACTOR, now)
     .filter((l) => fresh.has(l.key) || incumbents.has(l.key))
     .map((l) => (incumbents.has(l.key) ? { ...l, strength: l.strength * INCUMBENT_BONUS } : l));
 

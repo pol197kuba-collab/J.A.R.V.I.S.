@@ -16,6 +16,7 @@ import {
   buildPlays,
   consensus,
   marketMood,
+  PLAY_HORIZON_DAYS,
   parseAdvisorSettings,
   type AdvisorInstrument,
   type AdvisorPlayer,
@@ -267,7 +268,7 @@ async function loadNews(db: Db, symbols: string[]): Promise<Map<string, NewsRef[
 
 // -------------------------------------------------------------- historia ----
 
-/** Rozliczone prognozy AI z wnioskami (zapas: AI), 2 dni: trafność per klasa i kierunek. */
+/** Rozliczone prognozy AI 7 dni (źródło Doradcy): trafność per klasa i kierunek. */
 async function loadHistory(db: Db, ownerId: string, today: string) {
   const rows = await fetchAllPages<{
     symbol: string;
@@ -280,8 +281,8 @@ async function loadHistory(db: Db, ownerId: string, today: string) {
       .from("market_predictions")
       .select("symbol, source, direction, outcome, id")
       .eq("owner_id", ownerId)
-      .in("source", ["ai_learned", "ai"])
-      .eq("horizon_days", 2)
+      .eq("source", "ai")
+      .eq("horizon_days", PLAY_HORIZON_DAYS)
       .eq("stale", false)
       .in("outcome", ["hit", "miss"])
       .gte("made_at", `${addDays(today, -HISTORY_DAYS)}T00:00:00Z`)
@@ -302,13 +303,8 @@ async function loadHistory(db: Db, ownerId: string, today: string) {
     }
     return m;
   };
-  const learned = tally("ai_learned");
   const ai = tally("ai");
-  return (assetClass: string, direction: Direction) => {
-    const key = `${assetClass}|${direction}`;
-    const l = learned.get(key);
-    return l && l.cases >= 5 ? l : (ai.get(key) ?? l ?? null);
-  };
+  return (assetClass: string, direction: Direction) => ai.get(`${assetClass}|${direction}`) ?? null;
 }
 
 // ---------------------------------------------------------------- dziennik ----

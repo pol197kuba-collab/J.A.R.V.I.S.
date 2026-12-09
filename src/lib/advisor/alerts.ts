@@ -5,11 +5,11 @@
 //   ustawień, jeden push na instrument i kierunek dziennie.
 // - WYJŚCIE: tylko dla pozycji oznaczonych „zagrałem” w dzienniku. Przebieg
 //   na żywo (co 15 min) sprawdza cenę: take-profit, stop-loss, koniec
-//   horyzontu; a zgodność graczy po nowych prognozach — gdy obróciła się
+//   horyzontu; a prognoza AI 7 dni (źródło Doradcy) — gdy obróciła się
 //   przeciw pozycji, „AI radzi zamknąć”. Każdy rodzaj wyjścia raz na pozycję.
 // Oba tylko w oknie godzin z ustawień (czas Warszawy).
 
-import { GRADE_LABEL, type Consensus, type Play } from "./plan";
+import { GRADE_LABEL, PLAY_HORIZON_DAYS, type Consensus, type Play } from "./plan";
 
 /** Godzina w Warszawie (0–23) i dzień YYYY-MM-DD. */
 export function warsawClock(now: Date): { hour: number; day: string } {
@@ -124,7 +124,7 @@ export function exitAlerts(
         kind: "flip",
         closes: false,
         title: `! ${p.label}: AI radzi zamknąć`,
-        body: `Gracze obrócili się ${c.direction === "up" ? "na wzrost" : "na spadek"} (siła ${c.strength}, ${c.agree}/${c.total}). Proponuję zamknąć ${px ? `po ~${fmt(px)}` : "teraz"}.`,
+        body: `AI 7 dni obróciło się ${c.direction === "up" ? "na wzrost" : "na spadek"} (pewność ${c.strength}, zgodność graczy ${c.agree}/${c.total}). Proponuję zamknąć ${px ? `po ~${fmt(px)}` : "teraz"}.`,
       });
       continue;
     }
@@ -134,7 +134,7 @@ export function exitAlerts(
         kind: "expired",
         closes: false,
         title: `⏱ ${p.label}: koniec horyzontu`,
-        body: `Prognoza była na 2 dni — dziś jest termin zamknięcia${px ? ` (cena ${fmt(px)})` : ""}.`,
+        body: `Prognoza była na ${PLAY_HORIZON_DAYS} dni — dziś jest termin zamknięcia${px ? ` (cena ${fmt(px)})` : ""}.`,
       });
     }
   }

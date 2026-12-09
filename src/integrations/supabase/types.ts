@@ -1731,6 +1731,7 @@ export type Database = {
           lesson_version: number | null
           lessons: Json | null
           lessons_meta: Json | null
+          lessons_off: Json | null
           made_at: string
           made_on: string | null
           model: string | null
@@ -1762,6 +1763,7 @@ export type Database = {
           lesson_version?: number | null
           lessons?: Json | null
           lessons_meta?: Json | null
+          lessons_off?: Json | null
           made_at?: string
           made_on?: string | null
           model?: string | null
@@ -1793,6 +1795,7 @@ export type Database = {
           lesson_version?: number | null
           lessons?: Json | null
           lessons_meta?: Json | null
+          lessons_off?: Json | null
           made_at?: string
           made_on?: string | null
           model?: string | null

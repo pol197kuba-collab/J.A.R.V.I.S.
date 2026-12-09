@@ -54,17 +54,21 @@ const inst = (over: Partial<AdvisorInstrument> = {}): AdvisorInstrument => ({
 });
 
 describe("consensus", () => {
-  it("averages signed confidence; disagreement cancels", () => {
-    expect(consensus([v("ai", "up", 80), v("signals", "down", 80)])).toMatchObject({
+  it("AI 7 dni leads: its direction and confidence; others only count as agreement", () => {
+    // bez AI 7 dni nie ma sygnału, choćby reszta była zgodna
+    expect(consensus([v("ai", "up", 80), v("signals", "up", 80)])).toMatchObject({
       direction: "flat",
       strength: 0,
+      total: 2,
     });
     const c = consensus([
-      v("ai", "down", 80),
+      v("ai", "up", 80),
       v("ai_learned", "down", 60),
+      v("ai_7d", "down", 65),
       v("signals", "flat", 50),
     ]);
-    expect(c).toEqual({ direction: "down", strength: 47, agree: 2, total: 3 });
+    expect(c).toEqual({ direction: "down", strength: 65, agree: 2, total: 4 });
+    expect(consensus([v("ai_7d", "flat", 90)]).strength).toBe(0);
   });
 });
 
@@ -85,7 +89,7 @@ describe("buildPlay", () => {
   it("short: SL above, TP below; P&L for the stake after broker costs", () => {
     const p = buildPlay(inst(), DEFAULT_ADVISOR_SETTINGS, "2026-11-22")!;
     expect(p.side).toBe("sell");
-    expect(p.strength).toBe(75);
+    expect(p.strength).toBe(70);
     expect(p.grade).toBe("strong");
     expect(p.stop).toBeGreaterThan(p.entry);
     expect(p.take).toBeLessThan(p.entry);
@@ -94,12 +98,15 @@ describe("buildPlay", () => {
     expect(p.leverageCap).toBe(2);
     expect(p.portfolioHint).toBe("nie więcej niż 5% portfela");
     expect(p.positionPln).toBe(2000);
-    expect(p.expiresOn).toBe("2026-11-24");
-    expect(p.nights).toBe(2);
-    // koszty: spread 0,22% + 2 noce × 0,06% od 2000 zł = 6,8 zł
-    expect(p.costPln).toBeCloseTo(6.8, 5);
-    expect(p.profitPln).toBeCloseTo(2000 * p.takePct - 6.8, 5);
-    expect(p.lossPln).toBeCloseTo(2000 * p.stopPct + 6.8, 5);
+    expect(p.expiresOn).toBe("2026-11-29");
+    expect(p.nights).toBe(7);
+    // koszty: spread 0,22% + 7 nocy × 0,06% od 2000 zł = 12,8 zł
+    expect(p.costPln).toBeCloseTo(12.8, 5);
+    expect(p.profitPln).toBeCloseTo(2000 * p.takePct - 12.8, 5);
+    expect(p.lossPln).toBeCloseTo(2000 * p.stopPct + 12.8, 5);
+    // SL = 1σ × √7 sesji (σ ≈ 1%)
+    expect(p.stopPct).toBeGreaterThan(0.025);
+    expect(p.stopPct).toBeLessThan(0.028);
   });
 
   it("weaker signal: less leverage, smaller hint", () => {
@@ -107,7 +114,7 @@ describe("buildPlay", () => {
       inst({
         symbol: "AAPL.US",
         assetClass: "equity",
-        votes: [v("ai", "up", 60), v("signals", "up", 50)],
+        votes: [v("ai_7d", "up", 60), v("signals", "up", 50)],
       }),
       DEFAULT_ADVISOR_SETTINGS,
       "2026-11-18",
@@ -116,7 +123,7 @@ describe("buildPlay", () => {
     expect(medium.leverage).toBe(2);
     expect(medium.portfolioHint).toMatch(/2–3%/);
     const weak = buildPlay(
-      inst({ votes: [v("ai", "up", 40), v("signals", "up", 30)] }),
+      inst({ votes: [v("ai_7d", "up", 40), v("ai", "down", 90)] }),
       { ...DEFAULT_ADVISOR_SETTINGS, stakePln: 500 },
       "2026-11-22",
     )!;
@@ -125,13 +132,24 @@ describe("buildPlay", () => {
     expect(weak.positionPln).toBe(500);
   });
 
-  it("no play on too few votes, weak consensus or short history", () => {
+  it("no play without AI 7 dni, on a weak or expired forecast, or short history", () => {
     expect(
-      buildPlay(inst({ votes: [v("ai", "down", 90)] }), DEFAULT_ADVISOR_SETTINGS, "2026-11-22"),
+      buildPlay(
+        inst({ votes: [v("ai", "down", 90), v("ai_learned", "down", 90)] }),
+        DEFAULT_ADVISOR_SETTINGS,
+        "2026-11-22",
+      ),
     ).toBeNull();
     expect(
       buildPlay(
-        inst({ votes: [v("ai", "down", 20), v("signals", "flat", 50)] }),
+        inst({ votes: [{ ...v("ai_7d", "down", 80), madeAt: "2026-11-15T06:00:00Z" }] }),
+        DEFAULT_ADVISOR_SETTINGS,
+        "2026-11-22",
+      ),
+    ).toBeNull();
+    expect(
+      buildPlay(
+        inst({ votes: [v("ai_7d", "down", 15), v("signals", "down", 90)] }),
         DEFAULT_ADVISOR_SETTINGS,
         "2026-11-22",
       ),
@@ -142,20 +160,30 @@ describe("buildPlay", () => {
   });
 
   it("stock horizon counts sessions, not weekend days", () => {
-    // 2 dni = 1 sesja (jak w funduszu): prognoza z piątku kończy się w poniedziałek
+    // 7 dni = 5 sesji (jak w funduszu): prognoza z piątku kończy się w piątek
     const p = buildPlay(
       inst({ symbol: "AAPL.US", assetClass: "equity" }),
       DEFAULT_ADVISOR_SETTINGS,
       "2026-11-20",
     )!;
-    expect(p.expiresOn).toBe("2026-11-23");
+    expect(p.expiresOn).toBe("2026-11-27");
     expect(p.leverage).toBe(5);
+  });
+
+  it("an older forecast keeps its own deadline", () => {
+    const p = buildPlay(
+      inst({ votes: [{ ...v("ai_7d", "up", 80), madeAt: "2026-11-19T06:00:00Z" }] }),
+      DEFAULT_ADVISOR_SETTINGS,
+      "2026-11-22",
+    )!;
+    expect(p.expiresOn).toBe("2026-11-26");
+    expect(p.nights).toBe(4);
   });
 
   it("order text is one line for XTB", () => {
     const p = buildPlay(inst(), DEFAULT_ADVISOR_SETTINGS, "2026-11-22")!;
     expect(orderText(p, (x) => x.toFixed(2))).toMatch(
-      /^XTB BITCOIN: SPRZEDAJ · dźwignia 1:2 · SL .* · TP .* · zamknij do 2026-11-24$/,
+      /^XTB BITCOIN: SPRZEDAJ · dźwignia 1:2 · SL .* · TP .* · zamknij do 2026-11-29$/,
     );
   });
 });
@@ -182,8 +210,8 @@ describe("marketMood", () => {
     expect(
       marketMood([
         inst(),
-        inst({ votes: [v("ai", "up", 80), v("signals", "up", 70)] }),
-        inst({ votes: [v("ai", "up", 10), v("signals", "flat", 70)] }),
+        inst({ votes: [v("ai_7d", "up", 80), v("signals", "down", 70)] }),
+        inst({ votes: [v("ai_7d", "up", 10), v("ai", "up", 90)] }),
       ]),
     ).toEqual({ up: 1, down: 1, flat: 1 });
   });

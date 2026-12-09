@@ -7,11 +7,14 @@
 // i szacunek zysku / straty dla kwoty zagrania po kosztach brokera.
 //
 // ZASADY
-// - Zgodność: każdy głos to +pewność (wzrost), −pewność (spadek) albo 0
-//   („bez zmian”). Siła = |średnia| z głosów, które są, więc spór graczy ją
-//   zjada (dwóch na wzrost i dwóch na spadek = 0). Kierunek = znak średniej.
-//   Mniej niż MIN_VOTES głosów albo siła < MIN_STRENGTH = brak zagrania.
-// - SL / TP jak w funduszu (engine.ts): k × σ dzienna × √(sesje horyzontu),
+// - Źródło: AI 7 dni (LEAD_PLAYER) — w diagnozie (market_diagnoses) najlepszy
+//   gracz funduszu. Kierunek i siła zagrania = jego prognoza; pozostali gracze
+//   są tylko tłem („zgodność x/y” na karcie), nie zmieniają siły. Brak
+//   prognozy AI 7 dni, „bez zmian” albo siła < MIN_STRENGTH = brak zagrania.
+// - Horyzont = 7 dni od prognozy (PLAY_HORIZON_DAYS): termin zamknięcia to
+//   koniec jej horyzontu, nie „dziś + 7”, więc stara prognoza daje krótsze
+//   zagranie, a wygasła — żadne.
+// - SL / TP jak w funduszu (engine.ts): k × σ dzienna × √(sesje do terminu),
 //   σ z ostatnich 20 zmian. Dolne ograniczenie MIN_STOP_PCT, żeby spokojny
 //   instrument nie dostał stopu w szumie spreadu.
 // - Dźwignia: mocny sygnał do 1:5, średni do 1:2, słaby bez dźwigni — nigdy
@@ -35,13 +38,14 @@ export const PLAYER_LABEL: Readonly<Record<AdvisorPlayer, string>> = {
   signals: "Sygnały",
 };
 
-export const MIN_VOTES = 2;
+/** Gracz, którego prognoza wyznacza zagranie (diagnoza: najlepszy w funduszu). */
+export const LEAD_PLAYER: AdvisorPlayer = "ai_7d";
 export const MIN_STRENGTH = 20;
 export const STRONG_FROM = 70;
 export const MEDIUM_FROM = 50;
 export const MIN_STOP_PCT = 0.004;
-/** Horyzont zagrania = horyzont główny prognoz (players.ts: MAIN_HORIZON). */
-export const PLAY_HORIZON_DAYS = 2;
+/** Horyzont zagrania = horyzont prognozy AI 7 dni (players.ts: CONTROL_HORIZON). */
+export const PLAY_HORIZON_DAYS = 7;
 
 export type Vote = {
   player: AdvisorPlayer;
@@ -66,24 +70,30 @@ export function gradeOf(strength: number): Grade {
 
 export type Consensus = {
   direction: Direction;
-  /** 0–100 */
+  /** 0–100 — pewność prognozy AI 7 dni. */
   strength: number;
-  /** Ilu graczy gra w kierunku zgodności / ilu w ogóle głosowało. */
+  /** Ilu graczy gra w kierunku AI 7 dni / ilu w ogóle głosowało. */
   agree: number;
   total: number;
 };
 
+/** Głos prowadzący (AI 7 dni) albo null. */
+export const leadVote = (votes: Vote[]): Vote | null =>
+  votes.find((v) => v.player === LEAD_PLAYER) ?? null;
+
+/**
+ * Sygnał zagrania: kierunek i siła z prognozy AI 7 dni; reszta graczy liczy
+ * się tylko do „zgodności” (agree / total). Bez głosu AI 7 dni — „bez zmian”.
+ */
 export function consensus(votes: Vote[]): Consensus {
   const total = votes.length;
-  if (total === 0) return { direction: "flat", strength: 0, agree: 0, total: 0 };
-  const signed = votes.map((v) => {
-    const c = Math.min(100, Math.max(0, v.confidence));
-    return v.direction === "up" ? c : v.direction === "down" ? -c : 0;
-  });
-  const mean = signed.reduce((a, b) => a + b, 0) / total;
-  const direction: Direction = mean > 0 ? "up" : mean < 0 ? "down" : "flat";
+  const lead = leadVote(votes);
+  if (!lead) return { direction: "flat", strength: 0, agree: 0, total };
+  const direction = lead.direction;
+  const strength =
+    direction === "flat" ? 0 : Math.round(Math.min(100, Math.max(0, lead.confidence)));
   const agree = votes.filter((v) => v.direction === direction).length;
-  return { direction, strength: Math.round(Math.abs(mean)), agree, total };
+  return { direction, strength, agree, total };
 }
 
 // ---------------------------------------------------------- ESMA / XTB ----
@@ -294,13 +304,17 @@ export function buildPlay(
   today: string,
 ): Play | null {
   const c = consensus(inst.votes);
-  if (c.total < MIN_VOTES || c.direction === "flat" || c.strength < MIN_STRENGTH) return null;
+  if (c.direction === "flat" || c.strength < MIN_STRENGTH) return null;
   if (!(inst.price > 0)) return null;
   const sigma = dailySigma(inst.closes);
   if (sigma === null) return null;
+  const madeOn = leadVote(inst.votes)?.madeAt?.slice(0, 10) ?? today;
+  const expiresOn = horizonEnd(madeOn < today ? madeOn : today, PLAY_HORIZON_DAYS, inst.assetClass);
+  if (expiresOn <= today) return null;
 
   const long = c.direction === "up";
-  const scale = sigma * Math.sqrt(horizonSessions(PLAY_HORIZON_DAYS, inst.assetClass));
+  const nights = nightsUntil(today, expiresOn);
+  const scale = sigma * Math.sqrt(horizonSessions(nights, inst.assetClass));
   const stopPct = Math.max(MIN_STOP_PCT, settings.stopSigma * scale);
   const takePct = Math.max(MIN_STOP_PCT * 1.5, settings.takeSigma * scale);
   const entry = inst.price;
@@ -308,8 +322,6 @@ export function buildPlay(
   const grade = gradeOf(c.strength);
   const leverageCap = esmaLeverage(inst.symbol, inst.assetClass);
   const leverage = suggestedLeverage(grade, leverageCap);
-  const expiresOn = horizonEnd(today, PLAY_HORIZON_DAYS, inst.assetClass);
-  const nights = nightsUntil(today, expiresOn);
   const position = settings.stakePln * leverage;
   const fee = BROKER_COSTS[inst.assetClass];
   const cost = position * (fee.spread + fee.swapPerNight * nights);
@@ -355,7 +367,7 @@ export function buildPlay(
 
 export type MarketMood = { up: number; down: number; flat: number };
 
-/** Ile instrumentów gracze widzą w górę / w dół / bez zmian (zgodność). */
+/** Ile instrumentów AI 7 dni widzi w górę / w dół / bez zmian. */
 export function marketMood(instruments: AdvisorInstrument[]): MarketMood {
   const mood = { up: 0, down: 0, flat: 0 };
   for (const i of instruments) {

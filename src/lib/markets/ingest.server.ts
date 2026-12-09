@@ -49,6 +49,13 @@ import {
   type LessonMeta,
 } from "./lessons";
 import { buildFeatures, type PredictionFeatures } from "./features";
+import {
+  capConfidence,
+  lessonsBreaker,
+  BREAKER_DAYS,
+  type BreakerRow,
+  type BreakerState,
+} from "./breaker";
 import { isXtbTradable } from "./xtb";
 import { loadFundSettings } from "@/lib/fund/fund.server";
 import { parseFundSettings, xtbUniverseOf } from "@/lib/fund/settings";
@@ -525,29 +532,50 @@ export async function buildOutlook(
   // Wariant „z wnioskami" testu A/B: ten sam model, ten sam prompt, plus
   // wnioski z rozliczonych prognoz. Tylko gdy wnioski są — bez nich byłby
   // kopią kontrolnego i rozmywał porównanie.
-  // Wnioski z prognoz głównego horyzontu; dopóki ich nie ma (pierwsze dni
-  // po zmianie), z horyzontu 7-dniowego — opisane jako takie.
+  // Wnioski tylko z prognoz AI bez wniosków (bez pętli: własne prognozy
+  // „z wnioskami” i sygnały nie liczą się drugi raz), głównego horyzontu;
+  // dopóki ich nie ma, z horyzontu 7-dniowego — opisane jako takie.
   let lessons: ReturnType<typeof deriveLessons> = [];
+  let breaker: BreakerState | null = null;
   if (forecast.model) {
-    lessons = deriveLessons(await loadLessonInputs(supabase, userId, HORIZON_DAYS), Date.now(), {
-      horizonDays: HORIZON_DAYS,
-    });
+    lessons = deriveLessons(
+      await loadLessonInputs(supabase, userId, HORIZON_DAYS, "ai"),
+      Date.now(),
+      { horizonDays: HORIZON_DAYS },
+    );
     if (lessons.length === 0) {
       lessons = deriveLessons(
-        await loadLessonInputs(supabase, userId, CONTROL_HORIZON),
+        await loadLessonInputs(supabase, userId, CONTROL_HORIZON, "ai"),
         Date.now(),
         { horizonDays: CONTROL_HORIZON },
       );
     }
+    // Bezpiecznik: wnioski przegrywają z AI w ostatnich 10 dniach → gramy
+    // bez nich (werdykt „z wnioskami” = werdykt AI, bez drugiego wywołania).
+    if (lessons.length > 0) {
+      breaker = lessonsBreaker(await loadBreakerRows(supabase, userId), Date.now());
+      if (record) {
+        await logEvent(
+          supabase,
+          userId,
+          breaker.off ? "warn" : "info",
+          `Typer: bezpiecznik wniosków — ${breaker.reasonPl}`,
+          breaker as unknown as Json,
+        );
+      }
+    }
   }
+  const lessonsOff = breaker?.off ? breaker : null;
   const learned =
-    lessons.length > 0
+    lessons.length > 0 && !lessonsOff
       ? await forecastWithModel(forModel, keys, {
           lessons: lessons.map((l) => l.textPl),
           strategy,
           budget,
         })
-      : null;
+      : lessonsOff && forecast.model
+        ? { ...forecast, failure: null }
+        : null;
   if (learned?.failure) {
     await logEvent(
       supabase,
@@ -617,13 +645,23 @@ export async function buildOutlook(
               control: verdict.control,
             }
           : null,
+      // Pewność „z wnioskami” nie wyżej niż AI: w diagnozie 75–89% trafiało
+      // 20%, a większa pewność to większa stawka funduszu.
       aiLearned:
         learned?.model && learnedVerdict
           ? {
               direction: learnedVerdict.direction,
-              confidence: learnedVerdict.confidence,
+              confidence: capConfidence(learnedVerdict.confidence, verdict?.confidence),
               rationalePl: learnedVerdict.rationalePl,
-              control: learnedVerdict.control,
+              control: learnedVerdict.control
+                ? {
+                    direction: learnedVerdict.control.direction,
+                    confidence: capConfidence(
+                      learnedVerdict.control.confidence,
+                      verdict?.control?.confidence,
+                    ),
+                  }
+                : null,
             }
           : null,
     };
@@ -640,11 +678,14 @@ export async function buildOutlook(
       rows.filter((r) => r.scored),
       forecast.model,
       learned?.model
-        ? {
-            model: learned.model,
-            lessons: lessons.map((l) => l.textPl),
-            meta: lessons.map(lessonMeta),
-          }
+        ? lessonsOff
+          ? { model: learned.model, lessons: [], meta: [], off: lessonsOff }
+          : {
+              model: learned.model,
+              lessons: lessons.map((l) => l.textPl),
+              meta: lessons.map(lessonMeta),
+              off: null,
+            }
         : null,
       variant?.id ?? null,
     );
@@ -688,7 +729,13 @@ async function recordPredictions(
   userId: string,
   rows: OutlookRow[],
   model: string | null,
-  learned: { model: string; lessons: string[]; meta: LessonMeta[] } | null = null,
+  learned: {
+    model: string;
+    lessons: string[];
+    meta: LessonMeta[];
+    /** Stan bezpiecznika, gdy wnioski były wyłączone. */
+    off: BreakerState | null;
+  } | null = null,
   /** Wariant Darwina, który napisał prognozy modelu (ai i ai_learned). */
   variantId: string | null = null,
 ): Promise<void> {
@@ -792,6 +839,8 @@ async function recordPredictions(
         // Te same wnioski w formie danych — diagnoza łączy je z wynikiem.
         lessons_meta: learned.meta as unknown as Json,
         lesson_version: LESSON_FORMAT_VERSION,
+        // Bezpiecznik: gdy wyłączył wnioski — dlaczego (liczby z 10 dni).
+        lessons_off: learned.off as unknown as Json,
       })
     : [];
 
@@ -998,12 +1047,65 @@ export async function backfillPredictionContext(supabase: Db, userId: string): P
   return updated;
 }
 
+/**
+ * Rozliczone prognozy AI i AI z wnioskami z okna bezpiecznika — wejście dla
+ * breaker.lessonsBreaker. „Widział wnioski” = niepusta lista wniosków i
+ * bezpiecznik nie wyłączył ich tego dnia.
+ */
+async function loadBreakerRows(supabase: Db, userId: string): Promise<BreakerRow[]> {
+  const since = new Date(Date.now() - (BREAKER_DAYS + 1) * 86_400_000).toISOString();
+  const rows = await fetchAllPages<{
+    source: string;
+    symbol: string;
+    made_at: string;
+    direction: string;
+    confidence: number;
+    actual_change_pct: number | null;
+    lessons: Json | null;
+    lessons_off: Json | null;
+  }>((from, to) =>
+    supabase
+      .from("market_predictions")
+      .select(
+        "source, symbol, made_at, direction, confidence, actual_change_pct, lessons, lessons_off",
+      )
+      .eq("owner_id", userId)
+      .in("source", ["ai", "ai_learned"])
+      .eq("horizon_days", HORIZON_DAYS)
+      .eq("stale", false)
+      .in("outcome", ["hit", "miss"])
+      .gte("made_at", since)
+      .order("made_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to),
+  );
+  return rows.flatMap((r) =>
+    r.actual_change_pct === null ||
+    (r.source !== "ai" && r.source !== "ai_learned") ||
+    (r.direction !== "up" && r.direction !== "down" && r.direction !== "flat")
+      ? []
+      : [
+          {
+            source: r.source,
+            symbol: r.symbol,
+            madeAt: r.made_at,
+            direction: r.direction,
+            confidence: r.confidence,
+            actualChangePct: Number(r.actual_change_pct),
+            hadLessons: Array.isArray(r.lessons) && r.lessons.length > 0 && r.lessons_off === null,
+          },
+        ],
+  );
+}
+
 /** Rozliczone, nie-kopie, z okna wniosków — wejście dla lessons.deriveLessons. */
 export async function loadLessonInputs(
   supabase: Db,
   userId: string,
   /** Tylko prognozy z tym horyzontem; brak = wszystkie (historycznie były tylko 7-dniowe). */
   horizonDays?: number,
+  /** Tylko prognozy tego źródła; brak = wszystkie (tak liczono wnioski do 2026-12-09). */
+  source?: "ai" | "ai_learned" | "signals",
 ): Promise<LessonInput[]> {
   const since = new Date(Date.now() - LESSON_WINDOW_DAYS * 86_400_000).toISOString();
   const rows = await fetchAllPages<{
@@ -1023,6 +1125,7 @@ export async function loadLessonInputs(
       .not("outcome", "is", null)
       .gte("made_at", since);
     if (horizonDays !== undefined) q = q.eq("horizon_days", horizonDays);
+    if (source !== undefined) q = q.eq("source", source);
     return q.order("made_at", { ascending: true }).order("id", { ascending: true }).range(from, to);
   });
   return rows.flatMap((r) =>

@@ -129,10 +129,11 @@ export function lessonsBlock(lessons: string[]): string {
 WNIOSKI Z TWOICH ROZLICZONYCH PROGNOZ (policzone z historii, prawdziwe):
 ${lessons.map((l) => `- ${l}`).join("\n")}
 
-Jak z nich korzystać:
-- Przy każdym instrumencie masz podaną „sytuację rynkową". Jeśli wniosek dotyczy tej sytuacji, potraktuj go jako ważną przesłankę obok wskaźników — także wtedy, gdy przeczy temu, co sugerują średnie i momentum.
-- Wnioski pochodzą z kilku tygodni rynku, nie są prawem natury. Gdy wskaźniki są wyjątkowo jednoznaczne, możesz od nich odstąpić, ale wtedy napisz to w uzasadnieniu.
-- Wnioski o złotówkach mówią, ile dawało ZAGRANIE prognozy: „up” = kupno, „down” = krótka sprzedaż, „flat” = brak pozycji (0 zł). „Flat” jest poprawne przy słabych danych, ale nic nie zarabia — kierunek wskazuj tam, gdzie wnioski w złotówkach pokazują, że w tej sytuacji zarabia, a unikaj tam, gdzie traci.
+Jak z nich korzystać (od 2026-12-09 ostrożniej — wnioski grane wbrew wskaźnikom kosztowały fundusz najwięcej):
+- Przy każdym instrumencie masz podaną „sytuację rynkową". Wniosek o tej sytuacji to JEDNA przesłanka obok wskaźników i nagłówków, nie rozkaz. Gdy przeczy średnim, momentum albo świeżym wiadomościom, rozstrzygają one, nie wniosek.
+- Wnioski opisują ostatnie tygodnie — rynek potrafi się obrócić w jeden dzień (np. po skandalu, wynikach, decyzji regulatora). Gdy nagłówki albo RSI sugerują obrót, nie graj wniosku.
+- Wnioski o złotówkach mówią, ile dawało ZAGRANIE prognozy: „up” = kupno, „down” = krótka sprzedaż, „flat” = brak pozycji (0 zł). Wniosek, że zagranie traci, to powód, żeby go nie stawiać albo obniżyć pewność; wniosek, że zarabia, nie jest powodem do podniesienia pewności ponad to, co mówią wskaźniki.
+- Pewność ustalaj tak samo jak bez wniosków — wnioski nie dodają pewności.
 - Nie powołuj się na liczby, których tu nie ma.`;
 }
 
