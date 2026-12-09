@@ -536,10 +536,10 @@ export const getPredictionScoreboard = createServerFn({ method: "GET" })
     // Te same wnioski co w prompcie: z horyzontu głównego, a dopóki ich nie
     // ma — z 7-dniowego.
     const { HORIZON_DAYS: MAIN_H, CONTROL_HORIZON } = await import("./ingest.server");
-    let lessonInputs = await loadLessonInputs(supabase, userId, MAIN_H);
+    let lessonInputs = await loadLessonInputs(supabase, userId, MAIN_H, "ai");
     let lessonH = MAIN_H;
     if (deriveLessons(lessonInputs, Date.now(), { horizonDays: MAIN_H }).length === 0) {
-      lessonInputs = await loadLessonInputs(supabase, userId, CONTROL_HORIZON);
+      lessonInputs = await loadLessonInputs(supabase, userId, CONTROL_HORIZON, "ai");
       lessonH = CONTROL_HORIZON;
     }
     const lessons = deriveLessons(lessonInputs, Date.now(), { horizonDays: lessonH }).map((l) => ({
@@ -607,10 +607,10 @@ export const getAiBrain = createServerFn({ method: "GET" })
 
     // dzisiejsze wnioski — ta sama ścieżka co w typerze (buildOutlook)
     let horizonDays = HORIZON_DAYS;
-    let inputs = await loadLessonInputs(supabase, userId, HORIZON_DAYS);
+    let inputs = await loadLessonInputs(supabase, userId, HORIZON_DAYS, "ai");
     let lessons = deriveLessons(inputs, Date.now(), { horizonDays });
     if (lessons.length === 0) {
-      const control = await loadLessonInputs(supabase, userId, CONTROL_HORIZON);
+      const control = await loadLessonInputs(supabase, userId, CONTROL_HORIZON, "ai");
       const fromControl = deriveLessons(control, Date.now(), { horizonDays: CONTROL_HORIZON });
       if (fromControl.length > 0) {
         horizonDays = CONTROL_HORIZON;

@@ -57,13 +57,14 @@ export async function computeDiagnosis(
     stale: boolean;
     lessons: Json | null;
     lessons_meta: Json | null;
+    lessons_off: Json | null;
     features: Json | null;
     model: string | null;
   }>((f, t) =>
     db
       .from("market_predictions")
       .select(
-        "id, symbol, source, horizon_days, made_on, direction, confidence, rationale_pl, regime, outcome, actual_change_pct, stale, lessons, lessons_meta, features, model",
+        "id, symbol, source, horizon_days, made_on, direction, confidence, rationale_pl, regime, outcome, actual_change_pct, stale, lessons, lessons_meta, lessons_off, features, model",
       )
       .eq("owner_id", ownerId)
       .gte("made_on", from)
@@ -90,6 +91,7 @@ export async function computeDiagnosis(
             stale: r.stale,
             lessons: r.lessons,
             lessonsMeta: r.lessons_meta,
+            lessonsOff: r.lessons_off,
             features: r.features,
             model: r.model,
           },

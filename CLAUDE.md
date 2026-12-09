@@ -399,6 +399,26 @@ logs without DB access). Locally: `scripts/market-diagnose.ts`.
   have only lesson sentences — `parseLessonText` / `lessonsOfPrediction`
   rebuild them; never delete or rewrite that history. A new field = new
   `FEATURES_VERSION` / `LESSON_FORMAT_VERSION`, old rows stay readable.
+- **Lessons rules (after the 2026-12-09 diagnosis):** lessons come only from
+  source `ai` predictions (`loadLessonInputs(..., "ai")`, one per instrument
+  and day — no signals, no own `ai_learned` rows: that was a feedback loop);
+  no `base_rate` lessons in the prompt (kind kept for history); conflicting
+  lessons never go together (`conflicts`, pnl wins); a lesson whose last
+  `FLIP_DAYS` (7) have the opposite sign is withdrawn; `lessonsBlock` treats
+  lessons as one input, never a reason for more confidence; `ai_learned`
+  confidence is capped at the `ai` confidence (`capConfidence`).
+- **Breaker:** `breaker.ts` (pure, tested). When, over the last 10 days,
+  `ai_learned` predictions that saw lessons made less than the paired `ai`
+  ones (confidence × move after costs), the typer plays without lessons
+  (verdict = AI's, no extra model call) and stores why in
+  `market_predictions.lessons_off`. Only pairs with lessons count, so lessons
+  come back on probation once old pairs leave the window. The diagnosis
+  shows the same state (`report.breaker`).
+- **Advisor source:** the Advisor (`advisor/plan.ts`) follows the 7-day AI
+  only (`LEAD_PLAYER = "ai_7d"`, `PLAY_HORIZON_DAYS = 7`): direction and
+  strength are its forecast, other players are shown as agreement only;
+  the deadline is the end of that forecast's horizon. The fund's players and
+  main horizon (2 days) are unchanged.
 - **XTB only:** `src/lib/markets/xtb.ts` lists instruments playable on one
   XTB account (form: akcje / etf / cfd). With fund setting `universe: "xtb"`
   (default) the typer picks NEW prediction instruments only from it (plus

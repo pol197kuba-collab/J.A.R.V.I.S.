@@ -37,6 +37,8 @@ import {
   ADVISOR_PLAYERS,
   GRADE_LABEL,
   orderText,
+  LEAD_PLAYER,
+  PLAY_HORIZON_DAYS,
   PLAYER_LABEL,
   type AdvisorSettings,
   type Play,
@@ -251,7 +253,11 @@ function PlayCard({
           tone="text-success"
         />
         <Field label="ile zagrać" value={play.portfolioHint} />
-        <Field label="trzymaj do" value={day(play.expiresOn)} sub="horyzont prognozy 2 dni" />
+        <Field
+          label="trzymaj do"
+          value={day(play.expiresOn)}
+          sub={`horyzont AI ${PLAY_HORIZON_DAYS} dni`}
+        />
       </div>
       <div className="mt-2.5 space-y-1 border-t border-primary/15 pt-2 text-[11px]">
         <p className="text-foreground">
@@ -263,7 +269,7 @@ function PlayCard({
         <p className="text-muted-foreground">
           w tym koszty brokera ok. {zl(play.costPln)} (spread
           {play.nights > 0 ? ` + ${play.nights} ${play.nights === 1 ? "noc" : "noce"}` : ""}) ·
-          zgodność graczy {play.agree}/{play.total}
+          źródło: {PLAYER_LABEL[LEAD_PLAYER]} · zgodność graczy {play.agree}/{play.total}
         </p>
       </div>
 
@@ -289,7 +295,7 @@ function PlayCard({
 
       {open && (
         <div className="mt-4 space-y-5 border-t border-primary/15 pt-4">
-          <Section title="Zgodność graczy">
+          <Section title="Głosy graczy (prowadzi AI 7 dni)">
             <div className="grid grid-cols-2 gap-2 @max-[300px]:grid-cols-1">
               {ADVISOR_PLAYERS.map((key) => {
                 const v = play.votes.find((x) => x.player === key);
@@ -312,7 +318,7 @@ function PlayCard({
             </div>
             {play.history && play.history.cases > 0 && (
               <p className="text-[11px] text-muted-foreground">
-                Historia (60 dni): podobne zagrania — {play.history.cases}, trafne{" "}
+                Historia AI 7 dni (60 dni): podobne prognozy — {play.history.cases}, trafne{" "}
                 {play.history.hits} ({Math.round((play.history.hits / play.history.cases) * 100)}%)
               </p>
             )}
@@ -673,7 +679,7 @@ export function AdvisorSheet({
           </SheetTitle>
           <SheetDescription className="text-[11px]">
             {a
-              ? `Stan na ${new Date(a.generatedAt).toLocaleString("pl-PL", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · ${a.mode === "deep" ? `głęboka analiza${a.model ? ` · ${a.model}` : ""}` : "zgodność 4 graczy AI"} · broker XTB · kwota ${zl(a.settings.stakePln)}`
+              ? `Stan na ${new Date(a.generatedAt).toLocaleString("pl-PL", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · ${a.mode === "deep" ? `głęboka analiza${a.model ? ` · ${a.model}` : ""}` : "prognozy AI 7 dni"} · broker XTB · kwota ${zl(a.settings.stakePln)}`
               : "Jak zagrać na rynku tak, jak grają gracze AI."}
           </SheetDescription>
         </SheetHeader>

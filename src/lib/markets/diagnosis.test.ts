@@ -17,6 +17,7 @@ import {
   followsLesson,
   lessonApplies,
   lessonStance,
+  sortCalibration,
   type DiagPrediction,
 } from "./diagnosis";
 import type { LessonMeta } from "./lessons";
@@ -227,10 +228,16 @@ describe("buildDiagnosis — krach jednej spółki", () => {
     expect(l.legacy).toBe(false);
   });
 
-  it("pula wniosków liczy powtórzenia i własne prognozy", () => {
-    expect(report.lessonPool.uniqueSymbolDays).toBe(2);
-    expect(report.lessonPool.rows).toBe(4);
-    expect(report.lessonPool.duplication).toBe(2);
+  it("pula wniosków: tylko AI bez wniosków (jak typer od 2026-12-09)", () => {
+    expect(report.lessonPool.rows).toBe(1);
+    expect(report.lessonPool.uniqueSymbolDays).toBe(1);
+    expect(report.lessonPool.bySource).toEqual([{ source: "ai", rows: 1 }]);
+  });
+
+  it("bezpiecznik w raporcie: za mało par — wnioski grają", () => {
+    expect(report.breaker?.off).toBe(false);
+    expect(report.breaker?.reasonPl).toContain("za mało par");
+    expect(diagnosisMarkdown(report)).toContain("## Bezpiecznik wniosków");
   });
 
   it("ustalenia i markdown", () => {
@@ -240,5 +247,22 @@ describe("buildDiagnosis — krach jednej spółki", () => {
     expect(md).toContain("# Diagnoza botów");
     expect(md).toContain("NVIDIA");
     expect(md).toContain("Skandal księgowy");
+  });
+});
+
+describe("kalibracja", () => {
+  it("pewność od najniższej, nie alfabetycznie (raporty sprzed poprawki też)", () => {
+    const rows = [
+      { source: "ai_learned", bucket: "75–89% (duża dźwignia)" },
+      { source: "ai_learned", bucket: "60–74% (mała dźwignia)" },
+      { source: "ai", bucket: "90–100% (pełna dźwignia)" },
+      { source: "ai_learned", bucket: "< 60% (bez dźwigni)" },
+    ];
+    expect(sortCalibration(rows).map((r) => `${r.source} ${r.bucket.slice(0, 5)}`)).toEqual([
+      "ai 90–10",
+      "ai_learned < 60%",
+      "ai_learned 60–74",
+      "ai_learned 75–89",
+    ]);
   });
 });

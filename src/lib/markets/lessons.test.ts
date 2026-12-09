@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  conflicts,
   deriveLessons,
   lessonMeta,
   lessonsOfPrediction,
   MIN_CASES,
   parseLessonText,
+  type Lesson,
   type LessonInput,
 } from "./lessons";
 
@@ -80,17 +82,15 @@ describe("deriveLessons", () => {
     expect(deriveLessons(old, NOW)).toEqual([]);
   });
 
-  it("opisuje, co rynek faktycznie robił, licząc instrument i dzień raz", () => {
-    // Sygnały i AI z tego samego dnia to jedna obserwacja ceny.
-    const signals = series(20, { actualChangePct: 0.5 }, ["BTC", "ETH"]);
-    const ai = signals.map((r) => ({ ...r }));
-    const base = deriveLessons([...signals, ...ai], NOW).find(
-      (l) => l.kind === "base_rate" && l.assetClass === null,
-    );
-    expect(base).toBeDefined();
-    expect(base!.cases).toBe(20);
-    expect(base!.direction).toBe("flat");
-    expect(base!.textPl).toContain("została w paśmie w 100%");
+  it("liczy instrument i dzień raz i nie buduje wniosków „co rynek robił”", () => {
+    // Dwie prognozy z tego samego dnia to jedna obserwacja ceny.
+    const first = series(20, { actualChangePct: -2.5 }, ["BTC", "ETH"]);
+    const again = first.map((r) => ({ ...r }));
+    const lessons = deriveLessons([...first, ...again], NOW);
+    expect(lessons.some((l) => l.kind === "base_rate")).toBe(false);
+    const money = lessons.find((l) => l.kind === "pnl" && l.assetClass === null);
+    expect(money).toBeDefined();
+    expect(money!.cases).toBe(20);
   });
 
   it("pomija prognozy bez znanego reżimu", () => {
@@ -225,15 +225,41 @@ describe("punkt odniesienia z rynku, bez sprzeczności, histereza", () => {
         (l) => l.kind === "pnl" && l.direction === "up",
       );
     // Do wczoraj: 35 strat po −0,3% (+ koszty) — wniosek o stracie w zł działał.
-    // Dziś doszło 5 zysków: wniosek słabnie poniżej pełnego progu, ale zostaje.
+    // Dziś doszły 3 zyski: wniosek słabnie poniżej pełnego progu, ale zostaje
+    // (ostatni tydzień nadal na minusie, więc to nie obrót).
     const old = Array.from({ length: 35 }, (_, i) => row(3 + i, -0.3));
-    const recent = ["ETH", "SOL", "XRP", "DOGE", "ADA"].map((s) => row(2, 1.4, s));
+    const recent = ["ETH", "SOL", "XRP"].map((s) => row(2, 1.4, s));
     const held = pnlUp([...old, ...recent]);
     expect(held).toBeDefined();
     expect(Math.abs(held!.shrunkRate * 100)).toBeLessThan(0.5);
     // Ten sam dzisiejszy poziom bez historii — za słaby na nowy wniosek.
     const flatOld = Array.from({ length: 40 }, (_, i) => row(2 + i, -0.0875));
     expect(pnlUp(flatOld)).toBeUndefined();
+  });
+
+  it("wniosek, którego ostatni tydzień ma odwrotny znak, zostaje wycofany", () => {
+    const at = (daysBack: number) => new Date(NOW - daysBack * DAY).toISOString();
+    const row = (daysBack: number, actualChangePct: number, symbol = "BTC"): LessonInput => ({
+      symbol,
+      direction: "down",
+      regime: "downtrend",
+      outcome: actualChangePct < 0 ? "hit" : "miss",
+      actualChangePct,
+      flatBandPct: 3,
+      madeAt: at(daysBack),
+    });
+    const short = (rows: LessonInput[]) =>
+      deriveLessons(rows, NOW, { horizonDays: 2 }).find(
+        (l) => l.kind === "pnl" && l.direction === "down",
+      );
+    // Miesiąc: krótka sprzedaż w trendzie spadkowym zarabiała ~3%.
+    const month = Array.from({ length: 40 }, (_, i) => row(8 + i, -3, i % 2 ? "ETH" : "BTC"));
+    expect(short(month)?.sign).toBe(1);
+    // Ostatni tydzień: rynek się obrócił — 6 krótkich pozycji po −4% (cena +4%).
+    const turn = ["BTC", "ETH", "SOL", "XRP", "ADA", "DOT"].map((s, i) => row(2 + (i % 5), 4, s));
+    expect(short([...month, ...turn])).toBeUndefined();
+    // Za mało przypadków z ostatniego tygodnia (FLIP_MIN_CASES) — wniosek zostaje.
+    expect(short([...month, ...turn.slice(0, 2)])?.sign).toBe(1);
   });
 });
 
@@ -254,6 +280,19 @@ describe("parseLessonText — historia wniosków bez lessons_meta", () => {
         { direction: "down", actualChangePct: -5, outcome: "hit", regime: "downtrend" },
         ["AAPL.US", "NVDA.US"],
       ),
+      // wniosek o trafności: chybione wzrosty bez straty w zł, rynek rósł
+      ...series(
+        69,
+        (i) =>
+          i < 5
+            ? { outcome: "hit", actualChangePct: 4, regime: "sideways" }
+            : { actualChangePct: -0.1, regime: "sideways" },
+        ["ADA", "DOT", "LINK"],
+      ),
+      ...series(40, { direction: "flat", actualChangePct: 4, regime: "sideways" }, [
+        "MSFT.US",
+        "AMZN.US",
+      ]),
     ];
     const lessons = deriveLessons(rows, NOW);
     expect(lessons.length).toBeGreaterThan(2);
@@ -286,5 +325,36 @@ describe("parseLessonText — historia wniosków bez lessons_meta", () => {
     expect(fromText.parsed).toBe(true);
     expect(fromText.lessons[0].key).toBe(l.key);
     expect(lessonsOfPrediction(null, null).lessons).toEqual([]);
+  });
+});
+
+describe("conflicts — wnioski, które nie idą razem do promptu", () => {
+  const l = (o: Partial<Lesson>): Lesson => ({
+    kind: "pnl",
+    regime: "downtrend",
+    assetClass: null,
+    direction: "down",
+    cases: 20,
+    weeks: 3,
+    rate: 0,
+    shrunkRate: 0,
+    textPl: "",
+    key: "",
+    sign: 1,
+    ...o,
+  });
+  it("ten sam kierunek z innym wydźwiękiem, oba kierunki „działają”, flat wobec zarabiającego zagrania", () => {
+    expect(conflicts(l({}), l({ kind: "direction", sign: -1 }))).toBe(true);
+    expect(conflicts(l({}), l({ assetClass: "crypto", sign: -1 }))).toBe(true);
+    expect(conflicts(l({}), l({ direction: "up" }))).toBe(true);
+    expect(conflicts(l({}), l({ kind: "direction", direction: "flat" }))).toBe(true);
+  });
+  it("różne sytuacje albo zgodne wnioski — bez konfliktu", () => {
+    expect(conflicts(l({}), l({ regime: "uptrend", sign: -1 }))).toBe(false);
+    expect(conflicts(l({ assetClass: "equity" }), l({ assetClass: "crypto", sign: -1 }))).toBe(
+      false,
+    );
+    expect(conflicts(l({}), l({ direction: "up", sign: -1 }))).toBe(false);
+    expect(conflicts(l({ sign: -1 }), l({ kind: "direction", direction: "flat" }))).toBe(false);
   });
 });

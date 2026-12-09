@@ -15,6 +15,7 @@ import {
   getDiagnosis,
   recomputeDiagnosisNow,
 } from "@/lib/markets/diagnosis.functions";
+import { sortCalibration } from "@/lib/markets/diagnosis";
 import type {
   Attribution,
   DiagnosisReport,
@@ -391,9 +392,18 @@ export function DiagnosisReportView({ r }: { r: DiagnosisReport }) {
           {r.lessonPool.duplication.toLocaleString("pl-PL")}) —{" "}
           {r.lessonPool.bySource.map((s) => `${s.source} ${s.rows}`).join(", ")}.
         </p>
+        {r.breaker && (
+          <p className="mt-2 min-w-0 break-words text-[12px] leading-snug text-foreground/85">
+            Bezpiecznik wniosków:{" "}
+            <b className={r.breaker.off ? "text-warning" : "text-success"}>
+              {r.breaker.off ? "włączony" : "wyłączony"}
+            </b>{" "}
+            — {r.breaker.reasonPl}.
+          </p>
+        )}
         {r.calibration.length > 0 && (
           <ul className="mt-3 space-y-1">
-            {r.calibration.map((c) => (
+            {sortCalibration(r.calibration).map((c) => (
               <li
                 key={`${c.source}${c.bucket}`}
                 className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-3 font-mono text-[11px]"
@@ -402,7 +412,7 @@ export function DiagnosisReportView({ r }: { r: DiagnosisReport }) {
                   {c.source} · {c.bucket}
                 </span>
                 <span className="tabular-nums text-muted-foreground">
-                  {c.hitPct}% z {c.n} · śr.{" "}
+                  {c.hitPct.toLocaleString("pl-PL")}% z {c.n} · śr.{" "}
                   <span style={{ color: tone(c.avgPln) }}>{pln(c.avgPln)}</span>
                 </span>
               </li>

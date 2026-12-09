@@ -39,6 +39,7 @@ import type { FundRun, PlayerResult } from "@/lib/fund/fund";
 import type { PricePoint } from "./series";
 import { assetBySymbol } from "./assets";
 import { lessonsOfPrediction, LESSON_WINDOW_DAYS, type LessonMeta } from "./lessons";
+import { lessonsBreaker, type BreakerRow, type BreakerState } from "./breaker";
 import { REGIME_LABEL_PL, isMarketRegime } from "./regime";
 
 /** Wersja formatu raportu (market_diagnoses.version). */
@@ -70,6 +71,8 @@ export type DiagPrediction = {
   stale: boolean;
   lessons: unknown;
   lessonsMeta: unknown;
+  /** Stan bezpiecznika, gdy wyłączył wnioski (breaker.ts); brak = wnioski grały. */
+  lessonsOff?: unknown;
   features: unknown;
   model: string | null;
 };
@@ -258,6 +261,8 @@ export type DiagnosisReport = {
     bySource: Array<{ source: string; rows: number }>;
   };
   calibration: CalibrationRow[];
+  /** Bezpiecznik wniosków na koniec dnia raportu (raporty sprzed 2026-12-09 go nie mają). */
+  breaker?: BreakerState | null;
   dataQuality: {
     predictionsBySource: Array<{ source: string; rows: number }>;
     aiDaysWithoutLearned: number;
@@ -308,11 +313,32 @@ const regimeLabel = (r: string | null): string =>
 
 const round = (v: number, d = 2): number => Math.round(v * 10 ** d) / 10 ** d;
 
-function confBucket(confidence: number): { key: string; label: string } {
-  if (confidence < 60) return { key: "lt60", label: "< 60% (bez dźwigni)" };
-  if (confidence < 75) return { key: "60_75", label: "60–74% (mała dźwignia)" };
-  if (confidence < 90) return { key: "75_90", label: "75–89% (duża dźwignia)" };
-  return { key: "90", label: "90–100% (pełna dźwignia)" };
+const BUCKET_KEYS = ["lt60", "60_75", "75_90", "90"];
+const BUCKET_LABELS = [
+  "< 60% (bez dźwigni)",
+  "60–74% (mała dźwignia)",
+  "75–89% (duża dźwignia)",
+  "90–100% (pełna dźwignia)",
+];
+
+/**
+ * Wiersze kalibracji: źródło, potem pewność od najniższej. Także dla raportów
+ * zapisanych przed poprawką (sortowały się tekstowo: „60–74” przed „< 60”).
+ */
+export function sortCalibration<T extends { source: string; bucket: string }>(rows: T[]): T[] {
+  const rank = (b: string) => {
+    const i = BUCKET_LABELS.indexOf(b);
+    return i < 0 ? BUCKET_LABELS.length : i;
+  };
+  return [...rows].sort(
+    (a, b) => a.source.localeCompare(b.source) || rank(a.bucket) - rank(b.bucket),
+  );
+}
+
+/** Przedział pewności; `rank` = kolejność od najniższej (klucze nie sortują się tekstowo). */
+function confBucket(confidence: number): { key: string; rank: number; label: string } {
+  const rank = confidence < 60 ? 0 : confidence < 75 ? 1 : confidence < 90 ? 2 : 3;
+  return { key: BUCKET_KEYS[rank], rank, label: BUCKET_LABELS[rank] };
 }
 
 function addSlice(map: Map<string, Slice>, key: string, label: string, pnl: number, ep: number) {
@@ -547,6 +573,9 @@ export const lessonApplies = (l: LessonMeta, regime: string | null, symbol: stri
 
 const fmtPln = (v: number): string =>
   `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.round(Math.abs(v)).toLocaleString("pl-PL")} zł`;
+/** Trafność bez znaku, po polsku: 33,6%. */
+const fmtHit = (v: number): string =>
+  `${v.toLocaleString("pl-PL", { minimumFractionDigits: 0, maximumFractionDigits: 1 })}%`;
 const fmtPct = (v: number, d = 1): string =>
   `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toLocaleString("pl-PL", {
     minimumFractionDigits: d,
@@ -885,11 +914,13 @@ export function buildDiagnosis(input: DiagInput): DiagnosisReport {
     .map((v) => ({ ...v, deltaPln: round(v.deltaPln) }))
     .sort((a, b) => a.deltaPln - b.deltaPln || b.applied - a.applied);
 
-  // ---- 3. z czego liczone są wnioski (to samo okno i filtr co loadLessonInputs)
+  // ---- 3. z czego liczone są wnioski (to samo okno i filtr co loadLessonInputs:
+  //         od 2026-12-09 tylko AI bez wniosków)
   const since = Date.parse(`${asOf}T00:00:00Z`) - LESSON_WINDOW_DAYS * 86_400_000;
   const pool = input.predictions.filter(
     (p) =>
       !p.stale &&
+      p.source === "ai" &&
       p.horizonDays === MAIN_HORIZON &&
       (p.outcome === "hit" || p.outcome === "miss") &&
       Date.parse(`${p.madeOn}T12:00:00Z`) >= since,
@@ -899,15 +930,16 @@ export function buildDiagnosis(input: DiagInput): DiagnosisReport {
   const uniqueSymbolDays = new Set(pool.map((p) => `${p.symbol}|${p.madeOn}`)).size;
 
   // ---- 4. kalibracja pewności
-  const calib = new Map<string, CalibrationRow & { sum: number }>();
+  const calib = new Map<string, CalibrationRow & { sum: number; rank: number }>();
   for (const p of live) {
     if (p.horizonDays !== MAIN_HORIZON || (p.outcome !== "hit" && p.outcome !== "miss")) continue;
     const pln = decisionPln(p, input.rulesFor(p.source)) ?? 0;
     const b = confBucket(p.confidence);
-    const key = `${p.source}|${b.key}`;
+    const key = `${p.source}|${b.rank}`;
     const row = calib.get(key) ?? {
       source: p.source,
       bucket: b.label,
+      rank: b.rank,
       n: 0,
       hits: 0,
       hitPct: 0,
@@ -919,13 +951,39 @@ export function buildDiagnosis(input: DiagInput): DiagnosisReport {
     row.sum += pln;
     calib.set(key, row);
   }
-  const calibration = [...calib.entries()]
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([, { sum, ...r }]) => ({
+  const calibration = [...calib.values()]
+    .sort((a, b) => a.source.localeCompare(b.source) || a.rank - b.rank)
+    .map(({ sum, rank: _rank, ...r }) => ({
       ...r,
       hitPct: r.n > 0 ? round((r.hits / r.n) * 100, 1) : 0,
       avgPln: r.n > 0 ? round(sum / r.n) : 0,
     }));
+
+  // ---- 4b. bezpiecznik wniosków — ta sama decyzja co typer na koniec dnia raportu
+  const breakerRows: BreakerRow[] = input.predictions.flatMap((p) =>
+    !p.stale &&
+    p.horizonDays === MAIN_HORIZON &&
+    (p.source === "ai" || p.source === "ai_learned") &&
+    (p.outcome === "hit" || p.outcome === "miss") &&
+    p.actualChangePct !== null &&
+    (p.direction === "up" || p.direction === "down" || p.direction === "flat")
+      ? [
+          {
+            source: p.source,
+            symbol: p.symbol,
+            madeAt: `${p.madeOn}T12:00:00Z`,
+            direction: p.direction,
+            confidence: p.confidence,
+            actualChangePct: p.actualChangePct,
+            hadLessons:
+              Array.isArray(p.lessons) &&
+              p.lessons.length > 0 &&
+              (p.lessonsOff === null || p.lessonsOff === undefined),
+          },
+        ]
+      : [],
+  );
+  const breaker = lessonsBreaker(breakerRows, Date.parse(`${asOf}T23:59:59Z`));
 
   // ---- 5. jakość danych
   const bySource = new Map<string, number>();
@@ -961,6 +1019,7 @@ export function buildDiagnosis(input: DiagInput): DiagnosisReport {
         .sort((a, b) => b.rows - a.rows),
     },
     calibration,
+    breaker,
     dataQuality: {
       predictionsBySource: [...bySource.entries()]
         .map(([source, rows]) => ({ source, rows }))
@@ -1107,8 +1166,15 @@ export function findingsOf(r: DiagnosisReport): Finding[] {
     });
   }
 
+  if (r.breaker?.off) {
+    out.push({
+      severity: "high",
+      text: `Bezpiecznik wniosków włączony: ${r.breaker.reasonPl}.`,
+    });
+  }
+
   for (const source of ["ai_learned", "ai", "signals"]) {
-    const rows = r.calibration.filter((c) => c.source === source && c.n >= 10);
+    const rows = sortCalibration(r.calibration).filter((c) => c.source === source && c.n >= 10);
     if (rows.length < 2) continue;
     const low = rows[0];
     const high = rows[rows.length - 1];
@@ -1117,7 +1183,7 @@ export function findingsOf(r: DiagnosisReport): Finding[] {
         severity: "medium",
         text:
           `${SOURCE_PL[source] ?? source}: pewność nie jest skalibrowana — ${high.bucket} trafia ` +
-          `${high.hitPct}% (${high.n}), a ${low.bucket} ${low.hitPct}% (${low.n}). ` +
+          `${fmtHit(high.hitPct)} (${high.n}), a ${low.bucket} ${fmtHit(low.hitPct)} (${low.n}). ` +
           "Większa stawka idzie w gorsze prognozy.",
       });
     }
@@ -1254,13 +1320,18 @@ export function diagnosisMarkdown(r: DiagnosisReport): string {
       ".",
   );
 
+  if (r.breaker) {
+    lines.push("\n## Bezpiecznik wniosków");
+    lines.push(`${r.breaker.off ? "WŁĄCZONY" : "wyłączony"}: ${r.breaker.reasonPl}.`);
+  }
+
   if (r.calibration.length > 0) {
     lines.push("\n## Kalibracja pewności (horyzont 2 dni)");
     lines.push("| źródło | pewność | n | trafność | śr. wartość decyzji |");
     lines.push("|---|---|---:|---:|---:|");
-    for (const c of r.calibration)
+    for (const c of sortCalibration(r.calibration))
       lines.push(
-        `| ${SOURCE_PL[c.source] ?? c.source} | ${c.bucket} | ${c.n} | ${c.hitPct}% | ${fmtPln(c.avgPln)} |`,
+        `| ${SOURCE_PL[c.source] ?? c.source} | ${c.bucket} | ${c.n} | ${fmtHit(c.hitPct)} | ${fmtPln(c.avgPln)} |`,
       );
   }
 
