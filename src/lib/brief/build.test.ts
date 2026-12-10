@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isUsableGreeting, parseParts } from "./build.server";
+import { bodyRejection, isUsableGreeting, parseParts, spokenLimit } from "./build.server";
 
 // Model zwraca POWITANIE i BRIEFING w jednej odpowiedzi, bo mają różne
 // reguły: jedno wolno napisać swobodnie, drugiego nie wolno skrócić.
@@ -75,6 +75,9 @@ describe("polishBrief — księga llm_usage", () => {
 
     expect(got.generatedBy).toBe("model:gemini-3.8-flash");
     expect(String(fetchMock.mock.calls[0][0])).not.toContain("tajny");
+    // Myślenie schodzi z limitu odpowiedzi — bez tego briefing wracał ucięty.
+    const sent = JSON.parse(String(fetchMock.mock.calls[0][1].body));
+    expect(sent.generationConfig.thinkingConfig).toEqual({ thinkingLevel: "low" });
     const row = calls.find((c) => c.table === "llm_usage")?.ops[0].args[0];
     expect(row).toMatchObject({ module: "brief", purpose: "polish", tokens_input: 200 });
   });
@@ -106,5 +109,44 @@ describe("polishBrief — powód powrotu do samych liczb", () => {
     vi.unstubAllGlobals();
     expect(got.generatedBy).toBe("facts");
     expect(got.fallbackReasons).toEqual(["gemini-3.8-flash: pusta odpowiedź"]);
+  });
+});
+
+// Grudzień 2026: przepisanie było odrzucane w co drugim przebiegu, bo sztywny
+// limit 900 znaków nie mieścił wiernego przepisania 7–8 sekcji, a komunikat
+// odrzucenia w ogóle nie wspominał o długości.
+describe("bodyRejection — kontrola przepisanej treści", () => {
+  const original = "Rynki. Bitcoin: -6,2 procent, 91 500 USD. ".repeat(20).trim(); // ~840 znaków
+  const sentence = "Bitcoin stracił 6,2 procent i kosztuje 91 500 dolarów. ";
+
+  it("limit rośnie z oryginałem, ale nie spada poniżej 900", () => {
+    expect(spokenLimit(300)).toBe(900);
+    expect(spokenLimit(1000)).toBe(1600);
+  });
+
+  it("przyjmuje wierne przepisanie dłuższe niż 900 znaków, gdy oryginał jest długi", () => {
+    const rewrite = sentence.repeat(22).trim(); // ~1200 znaków
+    expect(rewrite.length).toBeGreaterThan(900);
+    expect(bodyRejection(rewrite, original)).toBeNull();
+  });
+
+  it("odrzuca rozgadaną treść i podaje długości", () => {
+    const why = bodyRejection(sentence.repeat(40), original);
+    expect(why).toMatch(/^treść za długa \(\d+ > 1\d{3} znaków, oryginał \d+\)$/);
+  });
+
+  it("odrzuca treść krótszą niż połowa oryginału i mówi to wprost", () => {
+    expect(bodyRejection(sentence.repeat(3), original)).toMatch(/krótsza niż połowa/);
+  });
+
+  it("odrzuca markdown osobnym powodem", () => {
+    expect(bodyRejection(`- ${sentence.repeat(10)}`, original)).toBe(
+      "treść w markdownie albo listą",
+    );
+  });
+
+  it("odrzuca pustą i prawie pustą treść", () => {
+    expect(bodyRejection(null, original)).toMatch(/za krótka/);
+    expect(bodyRejection("Ok.", original)).toMatch(/za krótka/);
   });
 });
