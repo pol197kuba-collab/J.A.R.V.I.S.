@@ -34,8 +34,31 @@ const MODEL_TIMEOUT_MS = 30_000;
 const ANTHROPIC_BRIEF_MODEL = "claude-sonnet-5";
 const GEMINI_MODEL = DEFAULT_GEMINI_MODEL;
 
-/** Ile znaków wolno mieć wersji mówionej. Powyżej tego to już nie briefing. */
-const MAX_SPOKEN_CHARS = 900;
+/**
+ * Dolna granica limitu długości wersji mówionej.
+ *
+ * DLACZEGO LIMIT ROŚNIE Z ORYGINAŁEM. Sztywne 900 znaków kłóciło się z
+ * zasadą „nie pomijaj żadnej informacji”: wierne przepisanie suchych
+ * fragmentów pełnymi zdaniami wychodzi ok. 1,4–1,5 raza dłuższe, więc przy
+ * 7–8 sekcjach (oryginał ~800 znaków) żadna poprawna odpowiedź nie mieściła
+ * się w limicie i briefing codziennie wracał do wersji z liczb (logi
+ * morning-brief, grudzień 2026). Limit ma łapać model, który się rozgadał,
+ * a nie karać za komplet informacji.
+ */
+const MIN_SPOKEN_LIMIT = 900;
+/** Ile razy przepisanie może być dłuższe od oryginału. */
+const MAX_GROWTH = 1.6;
+
+/** Górny limit długości przepisanej treści dla danego oryginału. */
+export const spokenLimit = (originalLength: number): number =>
+  Math.max(MIN_SPOKEN_LIMIT, Math.ceil(originalLength * MAX_GROWTH));
+
+/**
+ * Limit tokenów odpowiedzi modelu. Modele 5.x / Gemini 3.x domyślnie
+ * „myślą”, a myślenie schodzi z TEGO SAMEGO limitu — przy 1024 odpowiedź
+ * bywała pusta albo ucięta przed znacznikiem BRIEFING:.
+ */
+const MAX_OUTPUT_TOKENS = 2048;
 
 /** Powitanie dłuższe niż to nie jest powitaniem, tylko drugim briefingiem. */
 const MAX_GREETING_CHARS = 320;
@@ -73,7 +96,8 @@ const SYSTEM_PROMPT = [
   "3. Nie doradzaj i nie prognozuj niczego ponad to, co stoi w wejściu.",
   `4. Nie pomijaj żadnej informacji spod znacznika ${MARK_BODY}.`,
   "5. Bez list, nagłówków i markdownu — pod każdym znacznikiem jeden akapit.",
-  "Powitanie do 45 słów, briefing do 140 słów.",
+  "Powitanie do 45 słów. Briefing zwięźle: nie dłuższy niż półtora raza",
+  "długość wejścia — łącz fakty w zdania zamiast je rozwijać.",
 ].join("\n");
 
 type Parts = { greeting: string; body: string };
@@ -92,19 +116,27 @@ export function parseParts(text: string | null): Parts | null {
 
 const looksLikeMarkdown = (text: string): boolean => /^[-*#]|\n[-*#]/.test(text);
 
-/** Czy przepisana treść nadaje się do użycia zamiast wersji z liczb. */
-function isUsable(rewritten: string | null, original: string): boolean {
-  if (!rewritten) return false;
-  const text = rewritten.trim();
-  if (text.length < 20) return false;
-  if (text.length > MAX_SPOKEN_CHARS) return false;
+/**
+ * Czy przepisana treść nadaje się do użycia zamiast wersji z liczb.
+ * null = tak; inaczej powód odrzucenia z długościami — żeby w logach joba
+ * było widać, KTÓRA reguła nie przeszła (wcześniej jeden zbiorczy komunikat
+ * nie wspominał o długości i przez to przyczyna długo umykała).
+ */
+export function bodyRejection(rewritten: string | null, original: string): string | null {
+  const text = (rewritten ?? "").trim();
+  const len = text.length;
+  const orig = original.trim().length;
+  if (len < 20) return `treść za krótka (${len} znaków)`;
+  const limit = spokenLimit(orig);
+  if (len > limit) return `treść za długa (${len} > ${limit} znaków, oryginał ${orig})`;
   // Model, który zamiast przepisać zaczął odpowiadać markdownem albo listą,
   // nie wykonał zadania — a wersja z liczb jest w najgorszym razie sucha.
-  if (looksLikeMarkdown(text)) return false;
+  if (looksLikeMarkdown(text)) return "treść w markdownie albo listą";
   // Krótsza niż połowa oryginału znaczy, że coś wypadło. Wolimy sucho i
   // w komplecie niż ładnie i bez połowy.
-  if (text.length < original.length * 0.5) return false;
-  return true;
+  const min = Math.ceil(orig * 0.5);
+  if (len < min) return `treść krótsza niż połowa oryginału (${len} < ${min} znaków)`;
+  return null;
 }
 
 /**
@@ -127,7 +159,7 @@ async function rewriteWithGemini(
   ledger: LedgerContext | undefined,
 ): Promise<string | { error: string }> {
   const res = await callGemini<{
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
     usageMetadata?: GeminiUsageMetadata;
   }>({
     apiKey,
@@ -135,7 +167,15 @@ async function rewriteWithGemini(
     body: {
       systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
       contents: [{ role: "user", parts: [{ text: input }] }],
-      generationConfig: { temperature: 0.4, maxOutputTokens: 1024 },
+      generationConfig: {
+        temperature: 0.4,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        // Bez tego gemini-3.x „myśli” z tego samego limitu i odpowiedź
+        // wracała ucięta przed znacznikiem BRIEFING: — zapasowy dostawca
+        // padał w każdym przebiegu (logi morning-brief, grudzień 2026).
+        // Musi być WEWNĄTRZ generationConfig (patrz geminiText.ts).
+        thinkingConfig: { thinkingBudget: 0 },
+      },
     },
     timeoutMs: MODEL_TIMEOUT_MS,
     ledger,
@@ -143,7 +183,8 @@ async function rewriteWithGemini(
   if (!res.ok) return { error: res.message };
   return (
     res.data.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text ?? "")
+      ?.filter((p) => !p.thought)
+      .map((p) => p.text ?? "")
       .join("")
       .trim() ?? ""
   );
@@ -178,9 +219,8 @@ export async function polishBrief(
     const got = parseParts(raw);
     if (!got) return reject("odpowiedź bez znaczników POWITANIE/BRIEFING");
     if (!isUsableGreeting(got.greeting)) return reject("powitanie nie przeszło kontroli");
-    if (!isUsable(got.body, parts.body)) {
-      return reject("treść nie przeszła kontroli (markdown albo krótsza niż połowa)");
-    }
+    const bodyWhy = bodyRejection(got.body, parts.body);
+    if (bodyWhy) return reject(bodyWhy);
     return {
       greeting: got.greeting.trim(),
       body: got.body.trim(),
@@ -197,7 +237,10 @@ export async function polishBrief(
         model: ANTHROPIC_BRIEF_MODEL,
         systemPrompt: SYSTEM_PROMPT,
         contents,
-        maxOutputTokens: 1024,
+        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        // Przepisanie gotowego tekstu nie wymaga namysłu, a myślenie zjada
+        // limit odpowiedzi (patrz MAX_OUTPUT_TOKENS).
+        effort: "low",
         timeoutMs: MODEL_TIMEOUT_MS,
         ledger,
       });
