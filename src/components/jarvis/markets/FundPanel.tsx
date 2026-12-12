@@ -19,6 +19,8 @@ import { Fold } from "./Fold";
 import { FundNavChart } from "./FundNavChart";
 import { FundPlayerSheet } from "./FundPlayerSheet";
 import { FundSettingsSheet } from "./FundSettingsSheet";
+import { NavPlayerFilter, NavRangeFilter } from "./NavFilters";
+import { sliceNav, type NavRangeId } from "@/lib/fund/navRange";
 import { exposure, leverageTone } from "@/lib/fund/summary";
 import { SymbolComparison } from "./FundSummary";
 import { KIND_BADGE, PLAYER_COLOR, pctFmt, plnFmt, signColor, zlFmt } from "./fundFormat";
@@ -198,6 +200,22 @@ export function FundPanel({
   );
   const playing = useMemo(() => view.players.filter((p) => !isWaiting(p)), [view.players]);
 
+  // Filtry wykresu „Kapitał w czasie”: okres i widoczni gracze.
+  const [range, setRange] = useState<NavRangeId>("all");
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
+  const shownNav = useMemo(() => sliceNav(view.nav, range), [view.nav, range]);
+  const shownPlayers = useMemo(() => playing.filter((p) => !hidden.has(p.key)), [playing, hidden]);
+  const togglePlayer = (key: string) =>
+    setHidden((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      // Ostatniego widocznego nie chowamy — pusty wykres nic nie mówi.
+      else if (playing.some((p) => p.key !== key && !next.has(p.key))) next.add(key);
+      return next;
+    });
+  const soloPlayers = (keys: string[]) =>
+    setHidden(new Set(playing.filter((p) => !keys.includes(p.key)).map((p) => p.key)));
+
   const verdict = useMemo(
     () =>
       fundVerdict(
@@ -295,6 +313,7 @@ export function FundPanel({
         settings={settings}
         onOpenChange={(o) => !o && setCardKey(null)}
         positions={cardKey ? (view.positions[cardKey] ?? []) : []}
+        nav={view.nav}
       />
     </>
   );
@@ -361,20 +380,17 @@ export function FundPanel({
             </p>
           ) : (
             <>
-              <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1" aria-label="Legenda wykresu">
-                {playing.map((p) => (
-                  <li key={p.key} className="flex items-center gap-1.5">
-                    <Swatch
-                      color={PLAYER_COLOR[p.key] ?? "var(--muted-foreground)"}
-                      dashed={p.kind !== "source"}
-                    />
-                    <span className="font-display text-[9px] @min-[480px]:text-[10px] uppercase tracking-widest text-muted-foreground">
-                      {p.label}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              <FundNavChart nav={view.nav} players={playing} highlight={cardKey} />
+              <div className="mt-2 space-y-1.5">
+                <NavRangeFilter nav={view.nav} value={range} onChange={setRange} />
+                <NavPlayerFilter
+                  players={playing}
+                  hidden={hidden}
+                  onToggle={togglePlayer}
+                  onShowAll={() => setHidden(new Set())}
+                  onSolo={soloPlayers}
+                />
+              </div>
+              <FundNavChart nav={shownNav} players={shownPlayers} highlight={cardKey} />
             </>
           )}
         </div>

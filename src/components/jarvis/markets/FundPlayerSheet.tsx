@@ -3,7 +3,7 @@
 // historia pozycji — co kupił, kiedy, po ile, kiedy sprzedał i ile na tym
 // zarobił — a pełna lista transakcji zwinięta na końcu.
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { ArrowDownRight, ArrowUpRight } from "lucide-react";
@@ -22,7 +22,11 @@ import {
   type FundHolding,
   type FundPlayer,
   type FundTrade,
+  type FundView,
 } from "@/lib/fund/fund.functions";
+import { navStats, sliceNav, type NavRangeId } from "@/lib/fund/navRange";
+import { FundNavChart } from "./FundNavChart";
+import { NavRangeFilter } from "./NavFilters";
 import { exitLevels, type ExitLevel } from "@/lib/fund/exits";
 import { episodes, type Episode } from "@/lib/fund/history";
 import { PLAYER_STYLE } from "@/lib/fund/players";
@@ -278,6 +282,7 @@ export function FundPlayerSheet({
   settings,
   onOpenChange,
   positions = [],
+  nav = [],
 }: {
   player: FundPlayer | null;
   summary: PlayerSummary | undefined;
@@ -285,7 +290,12 @@ export function FundPlayerSheet({
   onOpenChange: (open: boolean) => void;
   /** Pozycje gracza z getFund (od razu, bez czekania na historię) — do ekspozycji. */
   positions?: ReadonlyArray<{ valuePln: number }>;
+  /** Krzywe kapitału wszystkich graczy (z getFund) — karta rysuje tylko swoją. */
+  nav?: FundView["nav"];
 }) {
+  const [range, setRange] = useState<NavRangeId>("all");
+  const shownNav = useMemo(() => sliceNav(nav, range), [nav, range]);
+  const stats = useMemo(() => (player ? navStats(shownNav, player.key) : null), [shownNav, player]);
   const fetchPlayer = useServerFn(getFundPlayer);
   const detail = useQuery({
     queryKey: ["fund-player", player?.key],
@@ -393,6 +403,32 @@ export function FundPlayerSheet({
                 Pozycje warte {plnFmt(exp.leverage, 1)}× własnych środków — ruch rynku o 10% to ok.{" "}
                 {plnFmt(exp.leverage * 10, 0)}% wyniku.
               </p>
+            )}
+
+            {!waiting && (
+              <div className="@container">
+                <SectionTitle>Kapitał w czasie</SectionTitle>
+                {stats === null ? (
+                  <p className="mt-2 font-mono text-[10px] sm:text-[11px] text-muted-foreground">
+                    Wykres pojawi się po drugim dniu gry.
+                  </p>
+                ) : (
+                  <>
+                    <div className="mt-2">
+                      <NavRangeFilter nav={nav} value={range} onChange={setRange} />
+                    </div>
+                    <p className="mt-1.5 min-w-0 break-words font-mono text-[10px] sm:text-[11px] text-muted-foreground">
+                      {range === "all" ? "Od startu" : "W tym okresie"}{" "}
+                      <span className="font-bold" style={{ color: signColor(stats.changePln) }}>
+                        {zlFmt(stats.changePln)} ({pctFmt(stats.changePct, 1)})
+                      </span>{" "}
+                      · szczyt {plnFmt(stats.high)} zł ({shortDate(stats.highOn)}) · dołek{" "}
+                      {plnFmt(stats.low)} zł ({shortDate(stats.lowOn)})
+                    </p>
+                    <FundNavChart nav={shownNav} players={[player]} highlight={player.key} />
+                  </>
+                )}
+              </div>
             )}
 
             {detail.isLoading ? (
