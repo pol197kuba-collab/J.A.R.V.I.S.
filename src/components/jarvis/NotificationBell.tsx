@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { supabase } from "@/integrations/supabase/client";
 import { audio } from "@/lib/audio/AudioEngine";
+import { notificationSfx } from "@/lib/audio/sfx/sfxMap";
 import {
   listNotifications,
   markAllNotificationsRead,
@@ -67,8 +68,7 @@ export function NotificationBell() {
             row.kind === "document_failed" ||
             (row.kind === "town_result" && row.payload?.ok === false);
           toast(row.title, { description: row.body ?? undefined });
-          if (failed) audio.playAccessDenied();
-          else audio.playAccessGranted();
+          audio.play(notificationSfx(row.kind, failed));
         },
       )
       .subscribe();

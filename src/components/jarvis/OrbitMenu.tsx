@@ -75,18 +75,20 @@ export function OrbitMenu({
   useEffect(() => {
     const ok = menu.open({ count: entries.length, active: activeIndex, onFrame });
     if (!ok) onClose();
+    else audio.play("menuOpen");
     return () => menu.close();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const close = useCallback(() => {
+    audio.play("menuClose");
     setLeaving(true);
     menu.close(onClose);
   }, [menu, onClose]);
 
   const back = () => {
-    audio.playClick();
     if (group) {
+      audio.play("orbitSweep", { count: MENU_GROUPS.length });
       setGroup(null);
       menu.setLevel(MENU_GROUPS.length, activeGroupIndex);
     } else close();
@@ -96,6 +98,7 @@ export function OrbitMenu({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (group) {
+        audio.play("orbitSweep", { count: MENU_GROUPS.length });
         setGroup(null);
         menu.setLevel(MENU_GROUPS.length, activeGroupIndex);
       } else close();
@@ -105,18 +108,18 @@ export function OrbitMenu({
   }, [group, menu, activeGroupIndex, close]);
 
   const openGroup = (g: ModuleGroup) => {
-    audio.playClick();
+    audio.play("orbitSweep", { count: g.items.length });
     setGroup(g);
     menu.setLevel(g.items.length, indexOrNull(g.items.findIndex((m) => m.url === pathname)));
   };
 
   const openModule = (item: ModuleEntry, i: number) => {
     if (locked) return;
-    audio.playClick();
     if (item.url === pathname) {
       close();
       return;
     }
+    audio.play("lockOn");
     if (item.url === "/situation-room") speak("Sprawdzam dojazd do pracy.");
     setLeaving(true);
     menu.pick(i, () => {

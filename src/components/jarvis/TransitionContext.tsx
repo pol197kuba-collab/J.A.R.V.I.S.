@@ -19,6 +19,7 @@ import {
   PAGE_IN,
   PAGE_OUT,
   JARVIS_PATH,
+  MODULE_AGENT,
   isFastJump,
   pickKind,
   transitionDuration,
@@ -26,6 +27,8 @@ import {
 import { MODULE_ITEMS } from "@/components/jarvis/modules";
 import { hasWebGl, isLoginSceneEnabled } from "@/lib/theme/loginScene";
 import { useUiMode } from "@/lib/theme/uiMode";
+import { audio } from "@/lib/audio/AudioEngine";
+import { transitionSfx } from "@/lib/audio/sfx/sfxMap";
 
 /**
  * "dematerialize" / "scan" / "materialize": the classic CSS transition (Town,
@@ -137,7 +140,8 @@ export function TransitionProvider({ children }: { children: ReactNode }) {
             : "tunnel"
           : pickKind(pathname, path);
         const now = performance.now();
-        const durationMs = transitionDuration(kind, isFastJump(now, lastEnd.current));
+        const fast = isFastJump(now, lastEnd.current);
+        const durationMs = transitionDuration(kind, fast);
         setPageTiming({
           out: Math.round(durationMs * PAGE_OUT[kind]),
           in: Math.round(durationMs * PAGE_IN[kind]),
@@ -158,11 +162,13 @@ export function TransitionProvider({ children }: { children: ReactNode }) {
           },
         });
         if (started) {
+          audio.play(transitionSfx(kind, fast), { durationMs, agent: MODULE_AGENT[path] ?? null });
           setTransition(kind === "tunnel" ? "tunnel-out" : "core-out");
           return "3d";
         }
       }
       setTransition("dematerialize");
+      audio.play(transitionSfx(null, true));
       timers.current.push(
         setTimeout(() => {
           router.navigate({ to: path });

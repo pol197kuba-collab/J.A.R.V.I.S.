@@ -35,6 +35,8 @@ export function CockpitMenu({ open, onClose }: { open: boolean; onClose: () => v
 
   const [query, setQuery] = useState("");
   const [sel, setSel] = useState<CockpitSel | null>(null);
+  // a pick plays its own lock-on, so closing after it stays quiet
+  const picked = useRef(false);
   const [ready, setReady] = useState(false);
   const deckRef = useRef<HTMLDivElement>(null);
   const beamRef = useRef<SVGLineElement>(null);
@@ -48,6 +50,8 @@ export function CockpitMenu({ open, onClose }: { open: boolean; onClose: () => v
     const root = document.documentElement;
     root.setAttribute("data-cockpit", "");
     menuFocus(true);
+    picked.current = false;
+    audio.play("menuOpen");
     const raf = requestAnimationFrame(() => requestAnimationFrame(() => setReady(true)));
     const t = window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 300);
     return () => {
@@ -56,6 +60,7 @@ export function CockpitMenu({ open, onClose }: { open: boolean; onClose: () => v
       setReady(false);
       root.removeAttribute("data-cockpit");
       menuFocus(false);
+      if (!picked.current) audio.play("menuClose");
     };
   }, [open, menuFocus]);
 
@@ -63,7 +68,8 @@ export function CockpitMenu({ open, onClose }: { open: boolean; onClose: () => v
     (c: number, r: number) => {
       const item = COLUMNS[c]?.items[r];
       if (!item || locked) return;
-      audio.playClick();
+      picked.current = true;
+      audio.play("lockOn");
       onClose();
       if (item.url === pathname) return;
       if (item.url === "/situation-room") speak("Sprawdzam dojazd do pracy.");
@@ -115,7 +121,9 @@ export function CockpitMenu({ open, onClose }: { open: boolean; onClose: () => v
         // left/right stay with the text cursor while there is a query
         if ((dir === "left" || dir === "right") && query) return;
         e.preventDefault();
-        setSel((s) => moveSel(COLUMNS, s, dir, query));
+        const next = moveSel(COLUMNS, sel, dir, query);
+        setSel(next);
+        if (next) audio.play("orbitStep", { index: next[0] * 2 + next[1] });
       } else if (e.key === "Enter" && sel) {
         e.preventDefault();
         pick(sel[0], sel[1]);

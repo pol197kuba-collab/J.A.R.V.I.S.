@@ -15,10 +15,14 @@ import { TransitionProvider } from "@/components/jarvis/TransitionContext";
 import { VoiceCommandProvider } from "@/components/jarvis/VoiceCommandContext";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { audio } from "@/lib/audio/AudioEngine";
+import { installUiSounds } from "@/lib/audio/uiSounds";
 import { supabase } from "@/integrations/supabase/client";
-import { MODE_HOME, getUiMode } from "@/lib/theme/uiMode";
+import { MODE_HOME, getUiMode, useUiMode } from "@/lib/theme/uiMode";
 import { shouldUseIntro, type IntroMode } from "@/lib/theme/loginScene";
 import { clearResumable, isResumable, markResumable } from "./sessionResume";
+
+/** Seconds from the scene's ignite() to the peak of its flash (see arkFlash). */
+const IGNITION_FLASH_S = 0.4;
 
 // Suppress unused-import warning — kept so refactors don't drop the dep.
 void AppSidebar;
@@ -84,6 +88,12 @@ export function PhaseController() {
       window.removeEventListener("touchstart", unlock);
     };
   }, []);
+
+  // Every button's sound (one listener, see uiSounds.ts) and the sound set of
+  // the UI mode: sci-fi for HUD, 8-bit for Town.
+  useEffect(() => installUiSounds(), []);
+  const uiMode = useUiMode();
+  useEffect(() => audio.setPack(uiMode), [uiMode]);
 
   // shutdown → booting after the dissolve animation
   useEffect(() => {
@@ -151,10 +161,14 @@ export function PhaseController() {
     return () => clearTimeout(t);
   }, [phase]);
 
-  // Arc Core ignition replaces the 10 s BootSequence "init": its boot chirp is
-  // 2.4 s, the same length as the scene's transition, so it stays.
+  // Arc Core ignition replaces the 10 s BootSequence "init". The charge rises
+  // from the moment the scene ignites and the impact lands on its flash
+  // (arkFlash peaks IGNITION_FLASH_S in); reduced motion gets the soft version.
   useEffect(() => {
-    if (phase === "initializing" && sceneActive) audio.playBoot();
+    if (phase !== "initializing" || !sceneActive) return;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) audio.play("ignitionMin");
+    else audio.play("ignition", { impactAt: IGNITION_FLASH_S });
   }, [phase, sceneActive]);
 
   // Safety net: the scene normally reports P_LIVE itself (~1.4 s). If it never

@@ -51,13 +51,14 @@ export function MobileBottomNav({ showVoice = true }: { showVoice?: boolean }) {
   const state = reactorState(dots);
 
   const toggle = () => {
-    audio.playClick();
+    // opening sounds from the menu itself (it knows whether the 3D orbit started)
+    if (open) audio.play("menuClose");
     setOpen((v) => (v ? null : { menu: menu3d() }));
   };
   const { go } = useHudNavigate();
   const { holding, handlers: hold } = useLongPress(JARVIS_HOLD_MS, toggle, () => {
     navigator.vibrate?.(35);
-    audio.playEngage();
+    audio.play("lockOn");
     setOpen(null);
     if (pathname !== "/jarvis") go("/jarvis");
   });
@@ -266,6 +267,10 @@ function ReactorMenu({ pathname, onClose }: { pathname: string; onClose: () => v
   const activeGroup = groupOf(pathname);
 
   useEffect(() => {
+    audio.play("menuOpen");
+  }, []);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (group) setGroup(null);
@@ -276,14 +281,18 @@ function ReactorMenu({ pathname, onClose }: { pathname: string; onClose: () => v
   }, [group, onClose]);
 
   const back = () => {
-    audio.playClick();
-    if (group) setGroup(null);
-    else onClose();
+    if (group) {
+      audio.play("orbitSweep", { count: MENU_GROUPS.length });
+      setGroup(null);
+    } else {
+      audio.play("menuClose");
+      onClose();
+    }
   };
 
   const openModule = (item: ModuleEntry) => {
     if (locked) return;
-    audio.playClick();
+    audio.play("lockOn");
     if (item.url === "/situation-room") speak("Sprawdzam dojazd do pracy.");
     onClose();
     if (item.url !== pathname) go(item.url);
@@ -303,7 +312,7 @@ function ReactorMenu({ pathname, onClose }: { pathname: string; onClose: () => v
         icon: g.icon,
         active: g.id === activeGroup?.id,
         onTap: () => {
-          audio.playClick();
+          audio.play("orbitSweep", { count: g.items.length });
           setGroup(g);
         },
       }));

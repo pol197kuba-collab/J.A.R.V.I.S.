@@ -9,7 +9,7 @@ import {
 } from "react";
 import { useRouter } from "@tanstack/react-router";
 import { speak } from "@/lib/audio/speak";
-import { playRebootIntro, playClickBeep } from "@/lib/audio/arkReboot";
+import { playRebootIntro, playClickBeep, playRebootOnline } from "@/lib/audio/arkReboot";
 
 export type RebootStep = {
   path: string;
@@ -111,7 +111,7 @@ export function ArkRebootProvider({ children }: { children: ReactNode }) {
           setCurrentStep(i);
           setLogTail((prev) => [...prev.slice(-2), step.log]);
           setFlashKey((k) => k + 1);
-          playClickBeep();
+          playClickBeep(i);
         }, at),
       );
     });
@@ -125,6 +125,7 @@ export function ArkRebootProvider({ children }: { children: ReactNode }) {
         } catch {
           /* ignore */
         }
+        playRebootOnline();
         speak(
           "Wszystkie systemy w pełni sprawne, Panie Sławiński. Stabilność Arc Core na poziomie 100%. Jesteśmy online.",
         );

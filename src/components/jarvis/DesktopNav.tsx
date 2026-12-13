@@ -38,13 +38,13 @@ export function DesktopNav() {
   const state = reactorState(agentDots(agents));
 
   const toggle = useCallback(() => {
-    audio.playClick();
+    // the cockpit sounds its own opening and closing
     setOpen((v) => !v);
   }, []);
   const close = useCallback(() => setOpen(false), []);
 
   const { holding, handlers } = useLongPress(JARVIS_HOLD_MS, toggle, () => {
-    audio.playEngage();
+    audio.play("lockOn");
     setOpen(false);
     if (pathname !== "/jarvis") go("/jarvis");
   });

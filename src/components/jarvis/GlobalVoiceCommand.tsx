@@ -102,7 +102,7 @@ export function GlobalVoiceCommand() {
   const start = useCallback(async () => {
     if (!supported || capturing || phase === "thinking") return;
     clearDismiss();
-    audio.playBeep(1200, 0.1, 0.22);
+    audio.play("toggleOn");
 
     // Nasłuch ciągły i to przechwycenie to dwie sesje SpeechRecognition
     // walczące o mikrofon — ten sam konflikt rozwiązuje mikrofon w konsoli
