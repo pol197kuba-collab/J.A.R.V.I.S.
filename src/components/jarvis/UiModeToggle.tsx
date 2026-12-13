@@ -1,6 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
 import { cn } from "@/lib/utils";
-import { audio } from "@/lib/audio/AudioEngine";
 import { MODE_HOME, setUiMode, useUiMode, type UiMode } from "@/lib/theme/uiMode";
 import { pixelWipe } from "@/lib/theme/pixelWipe";
 
@@ -30,7 +29,6 @@ export function UiModeToggle({ compact = false }: { compact?: boolean }) {
           aria-pressed={mode === o.mode}
           onClick={() => {
             if (o.mode === mode) return;
-            audio.playClick();
             pixelWipe(() => {
               setUiMode(o.mode);
               void navigate({ to: MODE_HOME[o.mode] });

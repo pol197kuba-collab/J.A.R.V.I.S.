@@ -438,3 +438,29 @@ colors from the theme tokens in `src/styles.css`, the `no-scrollbar` rule,
 container-query panel layout, and scrollable pages. Don't swap in a
 skill's suggested palette, fonts, or component library wholesale, and
 don't add dependencies a skill recommends without asking.
+
+## Sound
+
+All UI sounds are procedural Web Audio (no audio files) in `src/lib/audio/`:
+`AudioEngine.ts` (chain: bus → compressor → master → limiter, plus a
+generated hall reverb and a ping-pong delay), `sfx/synth.ts` (building
+blocks), `sfx/hudPack.ts` (sci-fi set for HUD), `sfx/townPack.ts` (8-bit set
+for Town — the pack follows the UI mode), `sfx/hum.ts` (reactor hum) and
+`sfx/sfxMap.ts` (what plays when — pure, tested). Sounds are auditioned in
+`docs/sound-lab/index.html`; keep the packs in step with it.
+
+- Play by name: `audio.play("lockOn")`, never raw oscillators in components.
+  Settings (`ui` master switch, `cinematic`, `agents`, `alerts`, `hover`,
+  `hum`) are checked by the engine.
+- **Buttons sound by themselves:** `uiSounds.ts` listens on `document` —
+  click, toggle on/off from `aria-pressed` / `aria-checked`, a hover tick on
+  desktop. Give toggles a correct `aria-pressed`; use `data-sfx="<name>"` to
+  pick a sound or `data-sfx="none"` to silence one. Don't add
+  `audio.playClick()` to new buttons; a handler that plays something more
+  specific (a menu pick, a transition) wins automatically.
+- Transitions play from `TransitionContext.startTransition`, menus from
+  `OrbitMenu` / `CockpitMenu` / the dock's `ReactorMenu`, agent signatures and
+  the hum's load from real agent states in `SoundDirector`, the ignition
+  impact lands on the scene's flash (`IGNITION_FLASH_S`).
+- Sounds are original — keep them that way (no samples or imitations of film
+  sound effects).

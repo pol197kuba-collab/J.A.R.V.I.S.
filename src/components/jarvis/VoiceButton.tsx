@@ -1,6 +1,5 @@
 import { Mic, MicOff } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { audio } from "@/lib/audio/AudioEngine";
 
 export function VoiceButton({ active, onToggle }: { active: boolean; onToggle: () => void }) {
   return (
@@ -14,10 +13,8 @@ export function VoiceButton({ active, onToggle }: { active: boolean; onToggle: (
         )}
         <button
           type="button"
-          onClick={() => {
-            audio.playBeep(active ? 600 : 1200, 0.1, 0.22);
-            onToggle();
-          }}
+          // its sound comes from aria-pressed (uiSounds.ts): toggle on / off
+          onClick={onToggle}
           aria-pressed={active}
           aria-label={active ? "Stop listening" : "Activate voice"}
           className={cn(

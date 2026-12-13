@@ -250,6 +250,23 @@ function NotificationsSection() {
   );
 }
 
+const SOUND_TOGGLES: {
+  key: "hum" | "ui" | "cinematic" | "agents" | "alerts" | "hover";
+  label: string;
+  hint: string;
+}[] = [
+  { key: "hum", label: "Szum reaktora", hint: "Tło sesji: głośniejsze, gdy agenci pracują." },
+  {
+    key: "ui",
+    label: "Dźwięki interfejsu",
+    hint: "Przyciski i sygnały. Wyłącza wszystkie efekty.",
+  },
+  { key: "cinematic", label: "Kinowe efekty", hint: "Zapłon, przejścia między modułami i menu." },
+  { key: "agents", label: "Motywy agentów", hint: "Start, koniec i błąd zadania każdego agenta." },
+  { key: "alerts", label: "Alerty", hint: "Powiadomienia, poranny brief, ostrzeżenia." },
+  { key: "hover", label: "Dźwięk najechania", hint: "Ciche tyknięcie pod kursorem (komputer)." },
+];
+
 function LookSection() {
   const { settings, set } = useAudioSettings();
   return (
@@ -275,41 +292,32 @@ function LookSection() {
               className="mt-2 w-full accent-[color:var(--primary)]"
             />
           </div>
-          <div className="flex items-center justify-between gap-4 border-t border-primary/20 pt-3">
-            <div className="min-w-0">
-              <p className="text-sm text-foreground">Szum reaktora</p>
-              <p className="text-xs text-muted-foreground">Niski dźwięk tła podczas sesji.</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                const next = !settings.hum;
-                set({ hum: next });
-                if (next) audio.startHum();
-              }}
-              className={toggleClass}
-              style={{ color: settings.hum ? "var(--success)" : "var(--muted-foreground)" }}
-            >
-              {settings.hum ? "● ON" : "○ OFF"}
-            </button>
-          </div>
-          <div className="flex items-center justify-between gap-4 border-t border-primary/20 pt-3">
-            <div className="min-w-0">
-              <p className="text-sm text-foreground">Dźwięki interfejsu</p>
-              <p className="text-xs text-muted-foreground">Kliknięcia i sygnały.</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                set({ ui: !settings.ui });
-                audio.playClick();
-              }}
-              className={toggleClass}
-              style={{ color: settings.ui ? "var(--success)" : "var(--muted-foreground)" }}
-            >
-              {settings.ui ? "● ON" : "○ OFF"}
-            </button>
-          </div>
+          {SOUND_TOGGLES.map((t) => {
+            const on = settings[t.key];
+            const muted = t.key !== "ui" && t.key !== "hum" && !settings.ui;
+            return (
+              <div
+                key={t.key}
+                className="flex items-center justify-between gap-4 border-t border-primary/20 pt-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm text-foreground">{t.label}</p>
+                  <p className="text-xs text-muted-foreground">{t.hint}</p>
+                </div>
+                <button
+                  type="button"
+                  aria-pressed={on}
+                  aria-label={t.label}
+                  disabled={muted}
+                  onClick={() => set({ [t.key]: !on })}
+                  className={cn(toggleClass, muted && "opacity-40")}
+                  style={{ color: on ? "var(--success)" : "var(--muted-foreground)" }}
+                >
+                  {on ? "● ON" : "○ OFF"}
+                </button>
+              </div>
+            );
+          })}
         </div>
       </HudPanel>
     </div>

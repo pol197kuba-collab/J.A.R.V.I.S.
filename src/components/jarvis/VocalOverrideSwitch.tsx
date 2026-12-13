@@ -1,6 +1,5 @@
 import { Switch } from "@/components/ui/switch";
 import { useVoiceCommands } from "./VoiceCommandContext";
-import { audio } from "@/lib/audio/AudioEngine";
 import { speak } from "@/lib/audio/speak";
 
 export function VocalOverrideSwitch() {
@@ -33,7 +32,6 @@ export function VocalOverrideSwitch() {
         checked={enabled}
         disabled={!supported}
         onCheckedChange={(v) => {
-          audio.playClick();
           if (v) speak("Sterowanie głosowe aktywne. Nasłuchuję komend.");
           else speak("Sterowanie głosowe w trybie czuwania.");
           setEnabled(v);

@@ -157,9 +157,8 @@ function pump() {
   };
 
   if (!next.skipChirp) {
-    audio.playBeep(1760, 0.05, 0.18);
-    setTimeout(() => audio.playBeep(2200, 0.04, 0.14), 55);
-    setTimeout(startUtter, 140);
+    audio.play("commOpen");
+    setTimeout(startUtter, 220);
   } else {
     startUtter();
   }

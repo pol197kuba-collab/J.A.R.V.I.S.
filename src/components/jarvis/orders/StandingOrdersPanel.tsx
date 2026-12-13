@@ -103,7 +103,7 @@ export function StandingOrdersPanel({
       if (!activeIds.has(order.id) || announced.current.has(order.id)) continue;
       announced.current.add(order.id);
       toast(`${order.label}: warunek spełniony`, { description: order.description });
-      audio.playAccessGranted();
+      audio.play("info");
     }
   }, [activeIds, orders]);
 
