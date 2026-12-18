@@ -19,6 +19,7 @@ import { computeCommute, loadCommuteSettings } from "../src/lib/commute/commute.
 import { notifyOwner } from "../src/lib/notifications/notify.server";
 import type { CommuteDirection } from "../src/lib/commute/types";
 import { startJob } from "../src/lib/jobs/jobRun";
+import { commuteWidgetLeg, type CommuteWidgetLeg } from "../src/lib/widgets/feed";
 
 const DIRECTION_PL: Record<CommuteDirection, string> = { to: "do pracy", back: "do domu" };
 
@@ -39,6 +40,37 @@ async function main(): Promise<number> {
   let state = (row?.alert_state ?? {}) as AlertState;
 
   const now = new Date();
+
+  // Tryb widgetu (workflow_dispatch z widget=true): oba kierunki niezależnie
+  // od okna — żywy ruch w oknie, poza nim prognoza na zaplanowaną godzinę
+  // (planDeparture) — bez alertów i bez zmiany stanu. Jedna linia JSON dla
+  // zaplanowanego zadania Claude, które zasila widget „Dojazd” na telefonie.
+  if (process.env.COMMUTE_WIDGET === "true") {
+    const legs: CommuteWidgetLeg[] = [];
+    for (const direction of ["to", "back"] as CommuteDirection[]) {
+      try {
+        const outcome = await computeCommute(db, ownerId, direction, now, settings);
+        if (!outcome.ok) {
+          await job.fail(`widget ${DIRECTION_PL[direction]}`, outcome.reason);
+          continue;
+        }
+        const r = outcome.result;
+        const departAt = r.main.departAt ? new Date(r.main.departAt) : now;
+        const date = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Warsaw" }).format(
+          departAt,
+        );
+        legs.push(commuteWidgetLeg(direction, commuteFacts(r, settings), { live: r.live, date }));
+      } catch (err) {
+        await job.fail(
+          `widget ${DIRECTION_PL[direction]}`,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
+    job.notice(`widget-commute ${JSON.stringify({ legs })}`);
+    return job.finish(`Widget: ${legs.length} z 2 kierunków.`);
+  }
+
   const done: string[] = [];
   for (const direction of ["to", "back"] as CommuteDirection[]) {
     if (!inWatchWindow(now, direction, settings)) continue;

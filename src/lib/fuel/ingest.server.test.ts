@@ -5,7 +5,7 @@
 // za każdym razem inne. Cały przebieg kończył się kodem 1, mimo że rynek,
 // newsy i alerty przechodziły. Przyczyna: ani jednej ponowionej próby.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchProductPrices, isRetriableFetchError } from "./ingest.server";
+import { fetchProductPrices, isRetriableFetchError, isTransientSourceError } from "./ingest.server";
 import { ORLEN_PRODUCTS } from "./orlen";
 
 const DIESEL = ORLEN_PRODUCTS.find((p) => p.code === "ON")!;
@@ -48,7 +48,7 @@ describe("zaciąg cen — ponawianie", () => {
 
     await expect(fetchProductPrices(DIESEL, "2026-09-14", "2026-09-21")).rejects.toThrow();
     // Ponawianie bez granicy zamieniłoby awarię sieci w wiszący job.
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it("does NOT retry a 404 — that answer will not change", async () => {
@@ -76,5 +76,17 @@ describe("isRetriableFetchError", () => {
   it("treats a transport failure as worth retrying", () => {
     expect(isRetriableFetchError(new TypeError("fetch failed"))).toBe(true);
     expect(isRetriableFetchError(new DOMException("timed out", "TimeoutError"))).toBe(true);
+  });
+});
+
+describe("isTransientSourceError", () => {
+  it("503 i zerwana sieć to awaria przejściowa (ostrzeżenie, nie błąd joba)", () => {
+    expect(isTransientSourceError("https://tool.orlen.pl/api/x → HTTP 503")).toBe(true);
+    expect(isTransientSourceError("fetch failed")).toBe(true);
+    expect(isTransientSourceError("The operation was aborted due to timeout")).toBe(true);
+  });
+  it("404 i błąd parsera to prawdziwy problem", () => {
+    expect(isTransientSourceError("https://tool.orlen.pl/api/x → HTTP 404")).toBe(false);
+    expect(isTransientSourceError("nieoczekiwany kształt odpowiedzi")).toBe(false);
   });
 });

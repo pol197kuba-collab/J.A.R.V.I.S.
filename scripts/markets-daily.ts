@@ -52,6 +52,7 @@ import {
 } from "../src/lib/markets/schedule";
 import { DAILY_TOKEN_BUDGET, warsawDay } from "../src/lib/markets/budget";
 import { startJob } from "../src/lib/jobs/jobRun";
+import { fundWidgetLine } from "../src/lib/widgets/feed";
 
 const args = new Set(process.argv.slice(2));
 const DRY_RUN = args.has("--dry-run");
@@ -273,6 +274,9 @@ async function main(): Promise<void> {
         .map((p) => `${p.label} ${p.returnPct >= 0 ? "+" : ""}${p.returnPct.toFixed(2)}%`)
         .join(", ");
       notice(`fundusz (od ${fund.start}): ${ranking}`);
+      // Jedna linia JSON dla widgetu „Ranking botów” na telefonie: zaplanowane
+      // zadanie Claude czyta ją z logu przebiegu (gh api) i przenosi do widgetu.
+      notice(`widget-fund ${JSON.stringify(fundWidgetLine(fund))}`);
     }
   } catch (err) {
     await report("fundusz", err instanceof Error ? err.message : String(err));

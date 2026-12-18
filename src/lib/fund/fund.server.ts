@@ -88,7 +88,16 @@ export function fundRows(run: FundRun, ownerId: string, portfolioIds: Map<string
 
 export type FundSummary = {
   start: string | null;
-  players: { key: string; label: string; returnPct: number; trades: number }[];
+  players: {
+    key: string;
+    label: string;
+    returnPct: number;
+    trades: number;
+    kind?: string;
+    /** Wycena na koniec (zł) i zmiana od poprzedniego dnia (%) — dla widgetu. */
+    navPln?: number;
+    dayPct?: number | null;
+  }[];
 };
 
 /**
@@ -356,6 +365,14 @@ export async function persistFund(db: Db, ownerId: string, run: FundRun): Promis
       label: p.label,
       returnPct: p.metrics.returnPct,
       trades: p.metrics.trades,
+      kind: p.kind,
+      navPln: p.result.nav.at(-1)?.navPln ?? DEFAULT_RULES.startCashPln,
+      dayPct: (() => {
+        const n = p.result.nav;
+        const a = n.at(-2)?.navPln;
+        const b = n.at(-1)?.navPln;
+        return a && b ? (b / a - 1) * 100 : null;
+      })(),
     })),
   };
 }

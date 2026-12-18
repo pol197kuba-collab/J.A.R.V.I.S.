@@ -159,6 +159,7 @@ function WindowView({ w }: { w: Attribution }) {
         <Slices title="Sytuacja rynkowa" slices={w.byRegime} />
         <Slices title="Wyjście z pozycji" slices={w.byExit} />
         <Slices title="Pewność (= stawka i dźwignia)" slices={w.byConfidence} />
+        {w.byRsi && <Slices title="Strona i RSI przy wejściu" slices={w.byRsi} />}
       </div>
       {w.shocks.count > 0 && (
         <>

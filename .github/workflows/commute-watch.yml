@@ -11,6 +11,11 @@ on:
   schedule:
     - cron: "10 4,5,13 * * 1-5"
   workflow_dispatch:
+    inputs:
+      widget:
+        description: "Dane dla widgetu Dojazd: oba kierunki, bez alertów"
+        type: boolean
+        default: false
 
 # Dwa przebiegi naraz nie mogą wysłać dwóch alertów.
 concurrency:
@@ -40,4 +45,5 @@ jobs:
           JARVIS_OWNER_ID: ${{ secrets.JARVIS_OWNER_ID }}
           # Opcjonalne: klucz z Ustawień → Klucze ma pierwszeństwo; to zapas.
           TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+          COMMUTE_WIDGET: ${{ inputs.widget }}
         run: npx --yes tsx@4.21.0 scripts/commute-watch.ts

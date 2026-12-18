@@ -65,7 +65,7 @@ describe("fund settings", () => {
 
   it("describes the knobs in words", () => {
     expect(describeSettings(DEFAULT_FUND_SETTINGS.global)).toBe(
-      "do 20% portfela w jednej pozycji · dźwignia do 2× · gra też na spadki · z stop-lossem i take-profitem",
+      "do 20% portfela w jednej pozycji · dźwignia do 2× · gra też na spadki (shorty do 60% kapitału, nie na wyprzedaniu) · z stop-lossem i take-profitem · stawka mniejsza na zmiennych instrumentach",
     );
   });
 

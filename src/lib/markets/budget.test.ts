@@ -4,6 +4,7 @@ import {
   createModelBudget,
   DAILY_TOKEN_BUDGET,
   denyReason,
+  PURPOSE_CAP,
   warsawDay,
 } from "./budget";
 import { makeDb } from "@/lib/agents/runtime.testkit";
@@ -24,8 +25,8 @@ describe("budżet tokenów", () => {
     );
     expect(s.used).toBe(7_900);
     expect(denyReason(s, "forecast", 2_500)).toBeNull();
-    expect(denyReason(s, "forecast", 4_500)).toContain("pułap");
-    expect(denyReason(s, "news", 3_200)).toContain("pułap");
+    expect(denyReason(s, "forecast", PURPOSE_CAP.forecast - 4_000 + 500)).toContain("pułap");
+    expect(denyReason(s, "news", PURPOSE_CAP.news - 3_900 + 300)).toContain("pułap");
     const full = budgetState(
       [{ purpose: "alarm", tokens_in: DAILY_TOKEN_BUDGET - 100, tokens_out: 0 }],
       "d",

@@ -12,7 +12,7 @@
 // nie wypuści żądania do zewnętrznych API częściej niż pozwala próg
 // świeżości (30 min, 10 min dla krypto), więc ten interwał jest tani —
 // prawie zawsze trafia w cache.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -145,9 +145,18 @@ function MarketsPage() {
     refetchInterval: 5 * 60_000,
   });
 
+  // Pierwszy odczyt: od razu to, co jest w bazie (bez czekania na darmowe
+  // API). Kolejne (interwał) dociągają nieświeże notowania w tle.
   const grid = useQuery({
     queryKey: ["market-grid", range, previews],
-    queryFn: () => fetchGrid({ data: { days: range, extra: previews } }),
+    queryFn: () =>
+      fetchGrid({
+        data: {
+          days: range,
+          extra: previews,
+          refresh: qc.getQueryData(["market-grid", range, previews]) !== undefined,
+        },
+      }),
     placeholderData: (prev) => prev,
     refetchInterval: 5 * 60_000,
     staleTime: 60_000,
@@ -159,10 +168,48 @@ function MarketsPage() {
   const fetchNews = useServerFn(getMarketNews);
   const news = useQuery({
     queryKey: ["market-news", newsSymbol],
-    queryFn: () => fetchNews({ data: newsSymbol ? { symbol: newsSymbol } : {} }),
+    queryFn: () =>
+      fetchNews({
+        data: {
+          ...(newsSymbol ? { symbol: newsSymbol } : {}),
+          refresh: qc.getQueryData(["market-news", newsSymbol]) !== undefined,
+        },
+      }),
     refetchInterval: 10 * 60_000,
     staleTime: 2 * 60_000,
   });
+
+  // Odświeżenie w tle po wejściu: strona pokazała już ostatnie dane z bazy,
+  // a tu dociągamy nieświeże notowania i kanały newsów. Po sukcesie — małe
+  // powiadomienie, raz na wejście.
+  const startupRefresh = useRef(false);
+  useEffect(() => {
+    if (startupRefresh.current) return;
+    startupRefresh.current = true;
+    const gridKey = ["market-grid", range, previews];
+    const newsKey = ["market-news", newsSymbol];
+    void Promise.allSettled([
+      fetchGrid({ data: { days: range, extra: previews, refresh: true } }),
+      fetchNews({ data: { ...(newsSymbol ? { symbol: newsSymbol } : {}), refresh: true } }),
+    ]).then(([g, n]) => {
+      if (g.status === "fulfilled") qc.setQueryData(gridKey, g.value);
+      if (n.status === "fulfilled") qc.setQueryData(newsKey, n.value);
+      if (g.status === "rejected" && n.status === "rejected") return;
+      const updated =
+        (g.status === "fulfilled" && g.value.didFetch) ||
+        (n.status === "fulfilled" && n.value.didIngest === true);
+      if (updated) void qc.invalidateQueries({ queryKey: ["market-catalog-quotes"] });
+      toast.success(updated ? "Dane odświeżone i zaktualizowane" : "Dane są aktualne", {
+        description: updated
+          ? "Notowania i newsy dociągnięte w tle."
+          : "Notowania i newsy były już świeże.",
+        duration: 2500,
+      });
+    });
+    // Tylko raz na wejście na stronę — późniejsze zmiany zakresu czy filtra
+    // newsów odświeża zwykły interwał zapytań.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const fetchOutlook = useServerFn(getMarketOutlook);
   const outlook = useQuery({

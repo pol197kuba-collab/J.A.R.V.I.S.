@@ -15,7 +15,13 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Database, Json } from "../src/integrations/supabase/types";
 import { ORLEN_PRODUCTS } from "../src/lib/fuel/orlen";
-import { ingestMarket, ingestNews, ingestPrices, type Db } from "../src/lib/fuel/ingest.server";
+import {
+  ingestMarket,
+  ingestNews,
+  ingestPrices,
+  isTransientSourceError,
+  type Db,
+} from "../src/lib/fuel/ingest.server";
 import { evaluateStandingOrders } from "../src/lib/orders/evaluate.server";
 import { describeKeys, jobModelKeys } from "../src/lib/jobs/modelKeys.server";
 import { startJob } from "../src/lib/jobs/jobRun";
@@ -104,7 +110,22 @@ async function main(): Promise<void> {
   try {
     const summaries = await ingestPrices(db, { full: FULL });
     for (const s of summaries) {
-      if (s.error)
+      if (s.error && isTransientSourceError(s.error)) {
+        // Awaria po stronie Orlenu (503, sieć) po wszystkich próbach: dane
+        // dociągnie następny przebieg (okno 7 dni) — ostrzeżenie, nie czerwony job.
+        warn(`ceny: ${s.product} — ${s.error} (przejściowe, uzupełni następny przebieg)`);
+        try {
+          await db.from("system_events").insert({
+            owner_id: ownerId,
+            level: "warn",
+            source: "orlen-fuel",
+            message: `[cron] ceny: ${s.product} — ${s.error} (przejściowe)`,
+            meta: {} as Json,
+          });
+        } catch {
+          // ::warning:: powyżej wystarczy
+        }
+      } else if (s.error)
         await report("ceny", `${s.product} — ${s.error}`, { summaries } as unknown as Json);
       else
         notice(

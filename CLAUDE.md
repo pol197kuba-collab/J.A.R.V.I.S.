@@ -414,6 +414,25 @@ logs without DB access). Locally: `scripts/market-diagnose.ts`.
   `market_predictions.lessons_off`. Only pairs with lessons count, so lessons
   come back on probation once old pairs leave the window. The diagnosis
   shows the same state (`report.breaker`).
+- **Breaker probation is dry (2026-12-18):** when the breaker has too few
+  pairs (`shadow`), the model with lessons still answers but the fund plays
+  AI's verdict; the lessons verdict goes to `lessons_off.shadow`
+  (`breakerRowOf` / `shadowOf`), and the breaker and the diagnosis A/B judge
+  that shadow. Lessons only trade for real after beating AI on ≥ 15 pairs.
+- **Fund risk rules (2026-12-18, `DEFAULT_RULES`):** stake scaled by
+  volatility (`volTargetDaily` 3%/day, never upsized), crypto stop-loss ×1.5
+  (`stopMultByClass`), shorts ≤ 60% of capital (`maxShortShare`), no new or
+  bigger short when RSI14 ≤ 35 at the bottom 15% of the 60-session range
+  (`oversoldGuard`, judged on the forecast's day). The diagnosis has a
+  side × RSI slice (`byRsi`) to keep checking the last one.
+- **Quote history is immutable:** `persistSeries` overwrites only the last
+  `QUOTE_REVISE_DAYS` (4) days; older days are insert-only. Overwriting 120
+  days on every refresh rewrote the whole fund simulation backwards.
+- **Fast /rynki:** `getMarketGrid` / `getMarketNews` answer from the DB by
+  default (`refresh: false`); the page refreshes in the background once per
+  visit (`refresh: true`) and shows a small toast on success. Freshness after
+  a cold start comes from DB `updated_at` / `fetched_at`, not process memory.
+- **Token budget:** 60 000 / Warsaw day (`budget.ts`).
 - **Advisor source:** the Advisor (`advisor/plan.ts`) follows the 7-day AI
   only (`LEAD_PLAYER = "ai_7d"`, `PLAY_HORIZON_DAYS = 7`): direction and
   strength are its forecast, other players are shown as agreement only;

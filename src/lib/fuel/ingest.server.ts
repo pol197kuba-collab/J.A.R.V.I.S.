@@ -50,8 +50,13 @@ const USER_AGENT = "JARVIS-FuelGrid/1.0";
  * mówiąca „tego zasobu nie ma" albo „nie wolno ci" — ponawianie jej niczego
  * nie zmieni, a tylko opóźni moment, w którym zobaczymy prawdziwy problem.
  */
-const FETCH_ATTEMPTS = 3;
-const RETRY_BACKOFF_MS = 400;
+/**
+ * Odstępy między próbami. 400/800 ms łapały mrugnięcia sieci, ale nie
+ * chwilową awarię serwera Orlenu (2026-12-17: 503 na wszystkich paliwach
+ * przez kilka minut) — teraz cztery próby w ciągu ~minuty. W testach zero.
+ */
+const RETRY_DELAYS_MS = process.env.VITEST ? [0, 0, 0] : [5_000, 15_000, 45_000];
+const FETCH_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -61,6 +66,17 @@ export function isRetriableFetchError(err: unknown): boolean {
   // Wszystko, co nie jest odpowiedzią HTTP, jest awarią transportu: zerwane
   // połączenie, DNS, timeout. To właśnie te przypadki wywracały job.
   return true;
+}
+
+/**
+ * Czy komunikat błędu zaciągu to przejściowa awaria po stronie źródła (5xx,
+ * 429, sieć, czas)? Job oznacza ją ostrzeżeniem, nie błędem: okno zaciągu to
+ * 7 dni, więc następny przebieg sam uzupełni brakujący dzień.
+ */
+export function isTransientSourceError(message: string): boolean {
+  return /HTTP (5\d\d|429)\b|fetch failed|timed? ?out|aborted|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN/i.test(
+    message,
+  );
 }
 
 /** Błąd niosący kod odpowiedzi — żeby dało się odróżnić 503 od 404. */
@@ -87,9 +103,8 @@ async function fetchWithRetry(url: string, accept: string): Promise<Response> {
     } catch (err) {
       lastError = err;
       if (attempt === FETCH_ATTEMPTS || !isRetriableFetchError(err)) break;
-      // Narastająco: 400 ms, potem 800 ms. Przy błędzie sieciowym kolejna
-      // próba od razu trafiłaby najczęściej w ten sam stan.
-      await sleep(RETRY_BACKOFF_MS * attempt);
+      // Narastająco: kolejna próba od razu trafiłaby najczęściej w ten sam stan.
+      await sleep(RETRY_DELAYS_MS[attempt - 1]);
     }
   }
   throw lastError;

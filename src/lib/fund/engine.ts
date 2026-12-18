@@ -37,6 +37,7 @@
 
 import type { AssetClass } from "@/lib/markets/assets";
 import type { PricePoint } from "@/lib/markets/series";
+import { computeRsi } from "@/lib/markets/signals";
 
 export type Direction = "up" | "down" | "flat";
 
@@ -135,6 +136,26 @@ export type FundRules = {
   takeSigma: number | null;
   /** Z ilu ostatnich zmian dziennych liczona jest σ. */
   volLookback: number;
+  /**
+   * Mnożnik odległości stop-lossu per klasa (brak = 1). Krypto ma grube
+   * ogony: stop 1σ wyrzucał shorty na zwykłym odbiciu (diagnoza 2026-12-17:
+   * 25 stopów „AI z wnioskami” od szczytu, −48,7 tys. zł).
+   */
+  stopMultByClass: Partial<Record<AssetClass, number>>;
+  /**
+   * Docelowa dzienna σ pozycji: instrument zmienniejszy dostaje stawkę
+   * mniejszą w proporcji volTargetDaily / σ (nigdy większą). null = bez.
+   * Pepe przy σ ~9%/dzień dostawał tyle co ETF i jedna pozycja kosztowała 7 tys. zł.
+   */
+  volTargetDaily: number | null;
+  /** Łączne krótkie pozycje najwyżej taki ułamek kapitału; null = bez limitu. */
+  maxShortShare: number | null;
+  /**
+   * Bez nowych / większych shortów na wyprzedaniu: RSI14 ≤ rsi i cena w
+   * dolnych rangePct% zakresu 60 sesji (z dnia prognozy). Istniejący short
+   * zostaje. null = wyłączone.
+   */
+  oversoldGuard: { rsi: number; rangePct: number } | null;
 };
 
 export const DEFAULT_RULES: FundRules = {
@@ -169,6 +190,10 @@ export const DEFAULT_RULES: FundRules = {
   stopSigma: 1,
   takeSigma: 1.5,
   volLookback: 20,
+  stopMultByClass: { crypto: 1.5 },
+  volTargetDaily: 0.03,
+  maxShortShare: 0.6,
+  oversoldGuard: { rsi: 35, rangePct: 15 },
 };
 
 export type Instrument = { assetClass: AssetClass; currency: string };
@@ -298,6 +323,25 @@ export class Prices {
     return sd > 1e-9 ? sd : null;
   }
 
+  /**
+   * Wyprzedanie z dnia `date`: RSI14 (z ostatnich 100 sesji) ≤ rsiMax i cena
+   * w dolnych rangePct% zakresu 60 sesji. Za mało danych = false.
+   */
+  oversold(symbol: string, date: string, rsiMax: number, rangePct: number): boolean {
+    const s = this.series.get(symbol);
+    if (!s) return false;
+    let end = s.length - 1;
+    while (end >= 0 && s[end].date > date) end -= 1;
+    if (end < 20) return false;
+    const rsi = computeRsi(s.slice(Math.max(0, end - 99), end + 1));
+    const win = s.slice(Math.max(0, end - 59), end + 1).map((p) => p.close);
+    const min = Math.min(...win);
+    const max = Math.max(...win);
+    if (rsi === null || !(max > min)) return false;
+    const pos = ((s[end].close - min) / (max - min)) * 100;
+    return rsi <= rsiMax && pos <= rangePct;
+  }
+
   /** Ostatnie zamknięcie z datą ≤ date (wycena w dni bez sesji). */
   atOrBefore(symbol: string, date: string): number | null {
     const s = this.series.get(symbol);
@@ -411,6 +455,34 @@ export function simulate(
     for (const [symbol, h] of holdings) g += Math.abs(valueOf(symbol, h.units, date));
     return g;
   };
+  const shortGrossAt = (date: string): number => {
+    let g = 0;
+    for (const [symbol, h] of holdings)
+      if (h.units < 0) g += Math.abs(valueOf(symbol, h.units, date));
+    return g;
+  };
+  /**
+   * Cel prognozy po regułach ryzyka: stawka skalowana zmiennością i bez
+   * dokładania shortów na wyprzedaniu. Wskaźniki z dnia prognozy (to, co
+   * prognoza wiedziała). Koszyk (waga wprost) bez zmian.
+   */
+  const sizedTarget = (s: FundSignal, date: string): number | null => {
+    const t = targetWeight(s, rules);
+    if (t === null || t === 0 || s.weight !== undefined) return t;
+    let w = t;
+    if (rules.volTargetDaily !== null) {
+      const sd = prices.sigma(s.symbol, s.madeOn, rules.volLookback);
+      if (sd !== null) w *= Math.min(1, rules.volTargetDaily / sd);
+    }
+    const g = rules.oversoldGuard;
+    if (w < 0 && g && prices.oversold(s.symbol, s.madeOn, g.rsi, g.rangePct)) {
+      const held = holdings.get(s.symbol);
+      const nav = navAt(date);
+      const cur = held && held.units < 0 && nav > 0 ? valueOf(s.symbol, held.units, date) / nav : 0;
+      w = Math.max(w, cur);
+    }
+    return w;
+  };
   /** Ile jeszcze ekspozycji wolno otworzyć: maxLeverage × kapitał − obecna ekspozycja. */
   const buyingPowerAt = (date: string): number =>
     Math.max(1, rules.maxLeverage) * navAt(date) - grossAt(date);
@@ -466,7 +538,10 @@ export function simulate(
 
     /** Otwiera/powiększa pozycję o `amountPln` (> 0) w stronę `long`. */
     const open = (amountPln: number, long: boolean): void => {
-      const budget = Math.min(amountPln, buyingPowerAt(date) / (1 + rules.commissionRate));
+      let budget = Math.min(amountPln, buyingPowerAt(date) / (1 + rules.commissionRate));
+      if (!long && rules.maxShortShare !== null) {
+        budget = Math.min(budget, rules.maxShortShare * navAt(date) - shortGrossAt(date));
+      }
       if (budget < rules.minTradePln) return;
       const held = holdings.get(signal.symbol) ?? { units: 0, costPln: 0 };
       const price = long ? px * (1 + half) : px * (1 - half);
@@ -532,7 +607,10 @@ export function simulate(
       signal: s,
       expiresOn: horizonEnd(s.madeOn, days, inst.assetClass),
       refPx: px,
-      stop: scale !== null && rules.stopSigma !== null ? rules.stopSigma * scale : null,
+      stop:
+        scale !== null && rules.stopSigma !== null
+          ? rules.stopSigma * (rules.stopMultByClass[inst.assetClass] ?? 1) * scale
+          : null,
       take: scale !== null && rules.takeSigma !== null ? rules.takeSigma * scale : null,
     });
   };
@@ -568,7 +646,7 @@ export function simulate(
                   (x.madeAt === undefined || x.madeAt < e.at),
               );
         if (!s) continue;
-        const target = targetWeight(s, rules);
+        const target = sizedTarget(s, date);
         if (waiting === s) pending.delete(e.symbol);
         else consumed.add(s);
         if (target === null) continue;
@@ -603,7 +681,7 @@ export function simulate(
     type Ready = { s: FundSignal; target: number; reason: string | null; exit: boolean };
     const ready: Ready[] = [...pending.values()]
       .filter((s) => s.madeOn < date && prices.on(s.symbol, date) !== null)
-      .map((s) => ({ s, target: targetWeight(s, rules)!, reason: s.reason, exit: false }));
+      .map((s) => ({ s, target: sizedTarget(s, date)!, reason: s.reason, exit: false }));
     const readySymbols = new Set(ready.map((r) => r.s.symbol));
     for (const [symbol, l] of live) {
       if (l.expiresOn > date || pending.has(symbol) || readySymbols.has(symbol)) continue;
