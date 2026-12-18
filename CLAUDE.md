@@ -483,3 +483,10 @@ for Town — the pack follows the UI mode), `sfx/hum.ts` (reactor hum) and
   impact lands on the scene's flash (`IGNITION_FLASH_S`).
 - Sounds are original — keep them that way (no samples or imitations of film
   sound effects).
+
+## Phone widgets: launch links
+
+Home-screen widgets open the app by URL. `?listen=1` on any route starts one
+voice command as soon as the page loads (`src/lib/widgets/launch.ts`, read
+once by `GlobalVoiceCommand`, then stripped from the address bar). Keep the
+param name stable: widgets already on phones use it.

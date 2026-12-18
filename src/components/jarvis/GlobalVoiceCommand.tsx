@@ -29,6 +29,7 @@ import { useAgentChatChannel } from "@/lib/ai/useAgentChatChannel";
 import { useSingleVoiceCommand } from "./useSingleVoiceCommand";
 import { useVoiceCommands } from "./VoiceCommandContext";
 import { useIsScrolling } from "./useIsScrolling";
+import { takeListenParam } from "@/lib/widgets/launch";
 
 type Phase = "idle" | "listening" | "thinking" | "reply" | "nothing-heard";
 
@@ -133,6 +134,20 @@ export function GlobalVoiceCommand() {
     capture,
     scheduleDismiss,
   ]);
+
+  // Widget „Mów” na Androidzie otwiera aplikację z ?listen=1: jedna komenda
+  // głosowa od razu po wejściu. Parametr znika z adresu, żeby odświeżenie
+  // albo „wstecz” nie włączały mikrofonu drugi raz.
+  const launchedRef = useRef(false);
+  useEffect(() => {
+    if (launchedRef.current || typeof window === "undefined" || !supported) return;
+    const { listen, cleaned } = takeListenParam(window.location.href);
+    if (cleaned !== window.location.href)
+      window.history.replaceState(window.history.state, "", cleaned);
+    if (!listen) return;
+    launchedRef.current = true;
+    void start();
+  }, [supported, start]);
 
   const openFullChat = () => {
     clearDismiss();
