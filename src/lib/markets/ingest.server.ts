@@ -50,6 +50,7 @@ import {
 } from "./lessons";
 import { buildFeatures, type PredictionFeatures } from "./features";
 import {
+  breakerRowOf,
   capConfidence,
   lessonsBreaker,
   BREAKER_DAYS,
@@ -162,6 +163,11 @@ export type OutlookRow = {
    * źródło 'ai_learned'). null, gdy wniosków jeszcze nie ma albo model zawiódł.
    */
   aiLearned: AiRow | null;
+  /**
+   * Próba wniosków na sucho (bezpiecznik: za mało par): werdykt modelu z
+   * wnioskami, którym fundusz NIE gra — aiLearned jest wtedy kopią AI.
+   */
+  learnedShadow?: AiRow | null;
 };
 
 type AiRow = {
@@ -219,21 +225,61 @@ async function persistSeries(
     currency,
     source,
   }));
+  // Historia jest nienaruszalna: starsze dni tylko UZUPEŁNIAMY (brakujące
+  // wiersze), nigdy nie nadpisujemy. Wcześniej każde odświeżenie przepisywało
+  // 120 dni tym, co akurat oddał dostawca (skorygowane o dywidendy zamknięcia,
+  // inne źródło po awarii) — i cała symulacja funduszu zmieniała się wstecz
+  // (diagnoza 2026-12-17: szczyt z 21.11 „przesunął się” o 4 tys. zł).
+  // Ostatnie QUOTE_REVISE_DAYS dni wolno poprawić (zamknięcie dnia po
+  // cenie z ciągu dnia, korekta giełdy).
+  const reviseFrom = new Date(Date.now() - QUOTE_REVISE_DAYS * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  const recent = rows.filter((r) => r.quote_date >= reviseFrom);
+  const older = rows.filter((r) => r.quote_date < reviseFrom);
   // Paczkami — jedno żądanie z tysiącem wierszy potrafi przekroczyć limit
   // payloadu PostgREST-a.
-  for (let i = 0; i < rows.length; i += 500) {
-    const { error } = await supabase
-      .from("market_quotes")
-      .upsert(rows.slice(i, i + 500), { onConflict: "symbol,quote_date" });
-    if (error) throw new Error(error.message);
+  for (const [part, ignoreDuplicates] of [
+    [older, true],
+    [recent, false],
+  ] as const) {
+    for (let i = 0; i < part.length; i += 500) {
+      const { error } = await supabase
+        .from("market_quotes")
+        .upsert(part.slice(i, i + 500), { onConflict: "symbol,quote_date", ignoreDuplicates });
+      if (error) throw new Error(error.message);
+    }
   }
 }
+
+/** Ile ostatnich dni notowań wolno nadpisać przy odświeżeniu (reszta tylko się uzupełnia). */
+export const QUOTE_REVISE_DAYS = 4;
 
 /**
  * Dociąga z API te instrumenty, których cache jest przeterminowany, i
  * zapisuje wynik. Nigdy nie rzuca w górę: awaria źródła ma zostawić ślad w
  * System Logs i pozwolić modułowi pokazać to, co już ma.
  */
+/** Uzupełnia pamięć świeżości z bazy dla instrumentów, których proces jeszcze nie widział. */
+async function seedRefreshFromDb(supabase: Db, assets: MarketAsset[]): Promise<void> {
+  const unknown = assets.map((a) => a.symbol).filter((s) => !lastRefreshAt.has(s));
+  if (unknown.length === 0) return;
+  const since = new Date(Date.now() - 5 * 86_400_000).toISOString().slice(0, 10);
+  const { data, error } = await supabase
+    .from("market_quotes")
+    .select("symbol, updated_at")
+    .in("symbol", unknown)
+    .gte("quote_date", since)
+    .order("updated_at", { ascending: false })
+    .limit(500);
+  if (error) return; // bez bazy zostaje stare zachowanie: zaciąg z API
+  for (const r of data ?? []) {
+    const t = Date.parse(r.updated_at);
+    if (Number.isFinite(t) && t > (lastRefreshAt.get(r.symbol) ?? 0))
+      lastRefreshAt.set(r.symbol, t);
+  }
+}
+
 export async function ingestQuotes(
   supabase: Db,
   userId: string,
@@ -242,6 +288,11 @@ export async function ingestQuotes(
   force: boolean,
 ): Promise<{ didFetch: boolean; errors: Map<string, string> }> {
   const now = Date.now();
+  // Pamięć procesu jest pusta po każdym zimnym starcie serwera — wtedy
+  // świeżość bierzemy z bazy (updated_at ostatnich wierszy): Market Live i
+  // joby sesji zapisują notowania co kwadrans, więc zwykle nie ma czego
+  // ściągać. Wcześniej każdy zimny start ciągnął całą watchlistę z API.
+  if (!force) await seedRefreshFromDb(supabase, assets);
   const stale = assets.filter(
     (a) => force || now - (lastRefreshAt.get(a.symbol) ?? 0) > refreshThresholdFor(a),
   );
@@ -566,6 +617,8 @@ export async function buildOutlook(
     }
   }
   const lessonsOff = breaker?.off ? breaker : null;
+  // Próba na sucho: model z wnioskami odpowiada, ale fundusz gra werdyktem AI.
+  const shadowRun = breaker !== null && !breaker.off && breaker.shadow === true;
   const learned =
     lessons.length > 0 && !lessonsOff
       ? await forecastWithModel(forModel, keys, {
@@ -648,7 +701,31 @@ export async function buildOutlook(
       // Pewność „z wnioskami” nie wyżej niż AI: w diagnozie 75–89% trafiało
       // 20%, a większa pewność to większa stawka funduszu.
       aiLearned:
-        learned?.model && learnedVerdict
+        shadowRun && forecast.model && verdict
+          ? {
+              direction: verdict.direction,
+              confidence: verdict.confidence,
+              rationalePl: verdict.rationalePl,
+              control: verdict.control,
+            }
+          : learned?.model && learnedVerdict
+            ? {
+                direction: learnedVerdict.direction,
+                confidence: capConfidence(learnedVerdict.confidence, verdict?.confidence),
+                rationalePl: learnedVerdict.rationalePl,
+                control: learnedVerdict.control
+                  ? {
+                      direction: learnedVerdict.control.direction,
+                      confidence: capConfidence(
+                        learnedVerdict.control.confidence,
+                        verdict?.control?.confidence,
+                      ),
+                    }
+                  : null,
+              }
+            : null,
+      learnedShadow:
+        shadowRun && learned?.model && learnedVerdict
           ? {
               direction: learnedVerdict.direction,
               confidence: capConfidence(learnedVerdict.confidence, verdict?.confidence),
@@ -685,6 +762,7 @@ export async function buildOutlook(
               lessons: lessons.map((l) => l.textPl),
               meta: lessons.map(lessonMeta),
               off: null,
+              shadow: shadowRun ? breaker : null,
             }
         : null,
       variant?.id ?? null,
@@ -735,6 +813,8 @@ async function recordPredictions(
     meta: LessonMeta[];
     /** Stan bezpiecznika, gdy wnioski były wyłączone. */
     off: BreakerState | null;
+    /** Stan bezpiecznika przy próbie na sucho (werdykt w wierszu = AI, cień osobno). */
+    shadow?: BreakerState | null;
   } | null = null,
   /** Wariant Darwina, który napisał prognozy modelu (ai i ai_learned). */
   variantId: string | null = null,
@@ -841,6 +921,19 @@ async function recordPredictions(
         lesson_version: LESSON_FORMAT_VERSION,
         // Bezpiecznik: gdy wyłączył wnioski — dlaczego (liczby z 10 dni).
         lessons_off: learned.off as unknown as Json,
+      }).map((r) => {
+        // Próba na sucho: wiersz gra werdyktem AI, cień (werdykt z wnioskami)
+        // ląduje w lessons_off.shadow — z niego liczy bezpiecznik i diagnoza.
+        if (!learned.shadow) return r;
+        const row = rows.find((x) => x.symbol === r.symbol);
+        const sh = row?.learnedShadow;
+        const v = r.horizon_days === HORIZON_DAYS ? sh : sh?.control;
+        return {
+          ...r,
+          lessons_off: (v
+            ? { ...learned.shadow, shadow: { direction: v.direction, confidence: v.confidence } }
+            : { ...learned.shadow }) as unknown as Json,
+        };
       })
     : [];
 
@@ -1079,23 +1172,19 @@ async function loadBreakerRows(supabase: Db, userId: string): Promise<BreakerRow
       .order("id", { ascending: true })
       .range(from, to),
   );
-  return rows.flatMap((r) =>
-    r.actual_change_pct === null ||
-    (r.source !== "ai" && r.source !== "ai_learned") ||
-    (r.direction !== "up" && r.direction !== "down" && r.direction !== "flat")
-      ? []
-      : [
-          {
-            source: r.source,
-            symbol: r.symbol,
-            madeAt: r.made_at,
-            direction: r.direction,
-            confidence: r.confidence,
-            actualChangePct: Number(r.actual_change_pct),
-            hadLessons: Array.isArray(r.lessons) && r.lessons.length > 0 && r.lessons_off === null,
-          },
-        ],
-  );
+  return rows.flatMap((r) => {
+    const row = breakerRowOf({
+      source: r.source,
+      symbol: r.symbol,
+      madeAt: r.made_at,
+      direction: r.direction,
+      confidence: r.confidence,
+      actualChangePct: r.actual_change_pct === null ? null : Number(r.actual_change_pct),
+      lessons: r.lessons,
+      lessonsOff: r.lessons_off,
+    });
+    return row ? [row] : [];
+  });
 }
 
 /** Rozliczone, nie-kopie, z okna wniosków — wejście dla lessons.deriveLessons. */

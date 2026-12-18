@@ -1,7 +1,8 @@
 // MARKET GRID — dzienny budżet tokenów modelu. Czysta logika + cienki
 // adapter do bazy (createModelBudget).
 //
-// 30 000 tokenów na dobę (czas warszawski) na WSZYSTKO, co moduł rynkowy
+// 60 000 tokenów na dobę (od 2026-12-18; wcześniej 30 000 kończyło się wieczorem
+// i blokowało alarmy oraz ocenę newsów) (czas warszawski) na WSZYSTKO, co moduł rynkowy
 // robi modelem. Podział, żeby jedna rzecz nie zjadła reszty:
 // - prognozy (ai + ai_learned, oba horyzonty w jednym wywołaniu) — rdzeń,
 // - ocena newsów — miła, ale ma tani zamiennik (heurystyka),
@@ -17,16 +18,17 @@ import type { Database } from "@/integrations/supabase/types";
 
 export type BudgetPurpose = "forecast" | "forecast_learned" | "news" | "alarm";
 
-export const DAILY_TOKEN_BUDGET = 30_000;
+export const DAILY_TOKEN_BUDGET = 60_000;
 
 /** Pułapy per cel (sumują się do więcej niż budżet — wspólny limit i tak obowiązuje). */
 export const PURPOSE_CAP: Record<BudgetPurpose, number> = {
   // prognozy i newsy biegną dwa razy dziennie (8:30 akcje/ETF/indeksy,
   // 20:00 krypto/surowce/waluty), alarmy przy częstszym takcie rynku
-  forecast: 8_000,
-  forecast_learned: 8_000,
-  news: 7_000,
-  alarm: 8_000,
+  forecast: 16_000,
+  // wnioski grają albo są na próbie na sucho — w obu przypadkach model z wnioskami odpowiada
+  forecast_learned: 16_000,
+  news: 14_000,
+  alarm: 12_000,
 };
 
 /** ~3,5 znaku na token dla polsko-angielskiego tekstu z liczbami — z zapasem. */

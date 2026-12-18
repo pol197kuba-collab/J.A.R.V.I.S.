@@ -174,8 +174,11 @@ export function describeSettings(s: PlayerSettings): string {
   const parts = [
     `do ${Math.round((r.maxWeight ?? DEFAULT_RULES.maxWeight) * 100)}% portfela w jednej pozycji`,
     s.leverage <= 1 ? "bez dźwigni" : `dźwignia do ${String(s.leverage).replace(".", ",")}×`,
-    s.allowShort ? "gra też na spadki" : "tylko zakupy",
+    s.allowShort
+      ? `gra też na spadki (shorty do ${Math.round((DEFAULT_RULES.maxShortShare ?? 1) * 100)}% kapitału, nie na wyprzedaniu)`
+      : "tylko zakupy",
     s.riskExits ? "z stop-lossem i take-profitem" : "bez automatycznych stopów",
+    "stawka mniejsza na zmiennych instrumentach",
   ];
   return parts.join(" · ");
 }

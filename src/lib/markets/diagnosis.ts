@@ -39,7 +39,7 @@ import type { FundRun, PlayerResult } from "@/lib/fund/fund";
 import type { PricePoint } from "./series";
 import { assetBySymbol } from "./assets";
 import { lessonsOfPrediction, LESSON_WINDOW_DAYS, type LessonMeta } from "./lessons";
-import { lessonsBreaker, type BreakerRow, type BreakerState } from "./breaker";
+import { breakerRowOf, lessonsBreaker, type BreakerRow, type BreakerState } from "./breaker";
 import { REGIME_LABEL_PL, isMarketRegime } from "./regime";
 
 /** Wersja formatu raportu (market_diagnoses.version). */
@@ -147,6 +147,12 @@ export type Attribution = {
   byRegime: Slice[];
   byExit: Slice[];
   byConfidence: Slice[];
+  /**
+   * Strona × RSI w dniu prognozy otwierającej (features.rsi, range60) —
+   * dowód dla blokady shortów na wyprzedaniu (fundusz: oversoldGuard).
+   * Brak przy raportach sprzed 2026-12-18.
+   */
+  byRsi?: Slice[];
   shocks: { pnl: number; count: number; top: ShockView[] };
   worst: EpisodeView[];
   best: EpisodeView[];
@@ -333,6 +339,20 @@ export function sortCalibration<T extends { source: string; bucket: string }>(ro
   return [...rows].sort(
     (a, b) => a.source.localeCompare(b.source) || rank(a.bucket) - rank(b.bucket),
   );
+}
+
+/** Przedział RSI przy wejściu, z położeniem w zakresie 60 sesji dla skrajności. */
+export function rsiBucket(features: unknown): { key: string; label: string } {
+  const f = features && typeof features === "object" ? (features as Record<string, unknown>) : {};
+  const rsi = typeof f.rsi === "number" ? f.rsi : null;
+  const range = typeof f.range60 === "number" ? f.range60 : null;
+  if (rsi === null) return { key: "na", label: "RSI nieznane" };
+  if (rsi <= 35)
+    return range !== null && range <= 15
+      ? { key: "os_low", label: "RSI ≤ 35, dno zakresu" }
+      : { key: "os", label: "RSI ≤ 35" };
+  if (rsi >= 65) return { key: "ob", label: "RSI ≥ 65" };
+  return { key: "mid", label: "RSI 35–65" };
 }
 
 /** Przedział pewności; `rank` = kolejność od najniższej (klucze nie sortują się tekstowo). */
@@ -686,6 +706,7 @@ export function buildDiagnosis(input: DiagInput): DiagnosisReport {
         regime: new Map<string, Slice>(),
         exit: new Map<string, Slice>(),
         conf: new Map<string, Slice>(),
+        rsi: new Map<string, Slice>(),
       };
       const epPnl = new Map<number, { pnl: number; shock: number }>();
       const shockMap = new Map<string, ShockView>();
@@ -729,6 +750,14 @@ export function buildDiagnosis(input: DiagInput): DiagnosisReport {
         addSlice(maps.exit, ep.exit, EXIT_LABEL[ep.exit], pnl, 1);
         const b = confBucket(ep.confidence);
         addSlice(maps.conf, b.key, b.label, pnl, 1);
+        const rb = rsiBucket(p?.features);
+        addSlice(
+          maps.rsi,
+          `${ep.side}|${rb.key}`,
+          `${ep.side === "long" ? "kupno" : "short"} · ${rb.label}`,
+          pnl,
+          1,
+        );
       }
       const ranked = [...epPnl.entries()].sort((a, b) => a[1].pnl - b[1].pnl);
       const shocksList = [...shockMap.values()]
@@ -751,6 +780,7 @@ export function buildDiagnosis(input: DiagInput): DiagnosisReport {
         byRegime: sortSlices(maps.regime),
         byExit: sortSlices(maps.exit),
         byConfidence: sortSlices(maps.conf),
+        byRsi: sortSlices(maps.rsi),
         shocks: {
           pnl: round(shocksList.reduce((s, x) => s + x.pnl, 0)),
           count: shocksList.length,
@@ -960,29 +990,21 @@ export function buildDiagnosis(input: DiagInput): DiagnosisReport {
     }));
 
   // ---- 4b. bezpiecznik wniosków — ta sama decyzja co typer na koniec dnia raportu
-  const breakerRows: BreakerRow[] = input.predictions.flatMap((p) =>
-    !p.stale &&
-    p.horizonDays === MAIN_HORIZON &&
-    (p.source === "ai" || p.source === "ai_learned") &&
-    (p.outcome === "hit" || p.outcome === "miss") &&
-    p.actualChangePct !== null &&
-    (p.direction === "up" || p.direction === "down" || p.direction === "flat")
-      ? [
-          {
-            source: p.source,
-            symbol: p.symbol,
-            madeAt: `${p.madeOn}T12:00:00Z`,
-            direction: p.direction,
-            confidence: p.confidence,
-            actualChangePct: p.actualChangePct,
-            hadLessons:
-              Array.isArray(p.lessons) &&
-              p.lessons.length > 0 &&
-              (p.lessonsOff === null || p.lessonsOff === undefined),
-          },
-        ]
-      : [],
-  );
+  const breakerRows: BreakerRow[] = input.predictions.flatMap((p) => {
+    if (p.stale || p.horizonDays !== MAIN_HORIZON) return [];
+    if (p.outcome !== "hit" && p.outcome !== "miss") return [];
+    const row = breakerRowOf({
+      source: p.source,
+      symbol: p.symbol,
+      madeAt: `${p.madeOn}T12:00:00Z`,
+      direction: p.direction,
+      confidence: p.confidence,
+      actualChangePct: p.actualChangePct,
+      lessons: p.lessons,
+      lessonsOff: p.lessonsOff ?? null,
+    });
+    return row ? [row] : [];
+  });
   const breaker = lessonsBreaker(breakerRows, Date.parse(`${asOf}T23:59:59Z`));
 
   // ---- 5. jakość danych
@@ -1253,6 +1275,7 @@ export function diagnosisMarkdown(r: DiagnosisReport): string {
           slicesMd("Sytuacja rynkowa", w.byRegime),
           slicesMd("Wyjście", w.byExit),
           slicesMd("Pewność", w.byConfidence),
+          w.byRsi ? slicesMd("Strona i RSI przy wejściu", w.byRsi) : "",
         ]
           .filter(Boolean)
           .join("\n"),

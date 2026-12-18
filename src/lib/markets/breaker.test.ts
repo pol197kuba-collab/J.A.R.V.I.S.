@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  breakerRowOf,
+  shadowOf,
   BREAKER_MIN_PAIRS,
   capConfidence,
   lessonsBreaker,
@@ -81,5 +83,58 @@ describe("capConfidence", () => {
     expect(capConfidence(85, 60)).toBe(60);
     expect(capConfidence(40, 60)).toBe(40);
     expect(capConfidence(85, null)).toBe(85);
+  });
+});
+
+describe("próba wniosków na sucho", () => {
+  it("za mało par → próba bez pieniędzy, nie wyłączenie", () => {
+    const s = lessonsBreaker(pairs(3, "flat", "down"), NOW);
+    expect(s.off).toBe(false);
+    expect(s.shadow).toBe(true);
+    expect(s.reasonPl).toContain("bez pieniędzy");
+  });
+
+  it("dość par → bez próby", () => {
+    expect(lessonsBreaker(pairs(BREAKER_MIN_PAIRS, "down", "down"), NOW).shadow).toBe(false);
+  });
+
+  it("wiersz próby liczy się cieniem, nie werdyktem AI", () => {
+    const row = breakerRowOf({
+      source: "ai_learned",
+      symbol: "BTC",
+      madeAt: "2026-12-08T12:00:00Z",
+      direction: "down",
+      confidence: 60,
+      actualChangePct: -3,
+      lessons: ["wniosek"],
+      lessonsOff: { off: false, shadow: { direction: "flat", confidence: 40 } },
+    })!;
+    expect(row.direction).toBe("flat");
+    expect(row.confidence).toBe(40);
+    expect(row.hadLessons).toBe(true);
+  });
+
+  it("wiersz z wyłączonymi wnioskami (bez cienia) nie widział wniosków", () => {
+    const row = breakerRowOf({
+      source: "ai_learned",
+      symbol: "BTC",
+      madeAt: "2026-12-08T12:00:00Z",
+      direction: "down",
+      confidence: 60,
+      actualChangePct: -3,
+      lessons: ["wniosek"],
+      lessonsOff: { off: true },
+    })!;
+    expect(row.hadLessons).toBe(false);
+    expect(row.direction).toBe("down");
+  });
+
+  it("shadowOf odrzuca śmieci z bazy", () => {
+    expect(shadowOf(null)).toBeNull();
+    expect(shadowOf({ shadow: { direction: "sideways", confidence: 1 } })).toBeNull();
+    expect(shadowOf({ shadow: { direction: "up", confidence: 55 } })).toEqual({
+      direction: "up",
+      confidence: 55,
+    });
   });
 });

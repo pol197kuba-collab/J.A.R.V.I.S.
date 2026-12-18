@@ -22,6 +22,7 @@ import {
   type DiagnosisReport,
 } from "./diagnosis";
 import { LESSON_WINDOW_DAYS } from "./lessons";
+import { shadowOf } from "./breaker";
 
 type Db = SupabaseClient<Database>;
 
@@ -72,8 +73,12 @@ export async function computeDiagnosis(
       .order("id", { ascending: true })
       .range(f, t),
   );
-  const predictions: DiagPrediction[] = rows.flatMap((r) =>
-    r.made_on === null
+  // Próba wniosków na sucho: wiersz „z wnioskami” trzyma werdykt AI (nim
+  // grał fundusz), a werdykt z wnioskami jest w lessons_off.shadow — test
+  // A/B i kalibracja oceniają ten drugi.
+  const predictions: DiagPrediction[] = rows.flatMap((r) => {
+    const shadow = r.source === "ai_learned" ? shadowOf(r.lessons_off) : null;
+    return r.made_on === null
       ? []
       : [
           {
@@ -82,8 +87,8 @@ export async function computeDiagnosis(
             source: r.source,
             horizonDays: r.horizon_days,
             madeOn: r.made_on,
-            direction: r.direction,
-            confidence: r.confidence,
+            direction: shadow?.direction ?? r.direction,
+            confidence: shadow?.confidence ?? r.confidence,
             rationale: r.rationale_pl,
             regime: r.regime,
             outcome: r.outcome,
@@ -95,8 +100,8 @@ export async function computeDiagnosis(
             features: r.features,
             model: r.model,
           },
-        ],
-  );
+        ];
+  });
 
   // Nagłówki do gwałtownych ruchów — z cache'u newsów (jeśli jeszcze je ma).
   const newsRows = await fetchAllPages<{

@@ -37,7 +37,14 @@ const PLN_EQ: Instrument = { assetClass: "equity", currency: "PLN" };
 /** Zasady sprzed krótkiej sprzedaży — do testów mechaniki, która jej nie dotyczy. */
 const LONG_ONLY = { allowShort: false };
 /** Mechanika bez dźwigni i stopów — testy podstaw nie zależą od nowych reguł ryzyka. */
-const BASIC = { maxLeverage: 1, stopSigma: null, takeSigma: null };
+const BASIC = {
+  maxLeverage: 1,
+  stopSigma: null,
+  takeSigma: null,
+  volTargetDaily: null,
+  maxShortShare: null,
+  oversoldGuard: null,
+};
 const simulate: typeof engineSimulate = (signals, b, o) =>
   engineSimulate(signals, b, { ...o, rules: { ...BASIC, ...o.rules } });
 const sig = (s: Partial<FundSignal> & Pick<FundSignal, "symbol" | "madeOn">): FundSignal => ({
@@ -385,6 +392,75 @@ describe("dźwignia i ryzyko", () => {
     expect(horizonEnd("2026-10-02", 2, "equity")).toBe("2026-10-05");
     expect(horizonEnd("2026-10-02", 2, "crypto")).toBe("2026-10-04");
     expect(horizonEnd("2026-10-01", 7, "equity")).toBe("2026-10-08");
+  });
+});
+
+describe("reguły ryzyka z diagnozy 2026-12-17", () => {
+  const start = "2026-10-01";
+  /** Seria o stałej dziennej zmienności: naprzemiennie +a / −a. */
+  const zigzag = (n: number, a: number) =>
+    Array.from({ length: n }, (_, i) => 100 * (1 + (i % 2 === 0 ? a : -a)));
+
+  it("stawka maleje w proporcji docelowej σ do σ instrumentu", () => {
+    const d0 = addDays(start, 29);
+    const closes = { A: series(start, [...zigzag(30, 0.06), 100, 100]) };
+    const r = simulate(
+      [sig({ symbol: "A", madeOn: d0, confidence: 100 })],
+      book(closes, { A: PLN_EQ }),
+      {
+        start: d0,
+        end: addDays(d0, 2),
+        rules: { volTargetDaily: 0.03 },
+      },
+    );
+    // σ dzienna ≈ 0,12 (skoki ±6% wokół 100) → 20% × 0,03/0,12 ≈ 5%.
+    const buy = r.trades.find((t) => t.side === "buy")!;
+    expect(buy.notionalPln).toBeLessThan(7_000);
+    expect(buy.notionalPln).toBeGreaterThan(3_000);
+  });
+
+  it("łączne shorty nie przekraczają limitu kapitału", () => {
+    const sym = ["A", "B", "C", "D", "E"];
+    const closes = Object.fromEntries(sym.map((s) => [s, series(start, [100, 100, 100, 100])]));
+    const inst = Object.fromEntries(sym.map((s) => [s, PLN_EQ]));
+    const r = simulate(
+      sym.map((s) => sig({ symbol: s, madeOn: start, direction: "down" })),
+      book(closes, inst),
+      { start, end: addDays(start, 3), rules: { maxShortShare: 0.5 } },
+    );
+    const shorted = r.trades
+      .filter((t) => t.side === "sell")
+      .reduce((a, t) => a + t.notionalPln, 0);
+    expect(shorted).toBeLessThanOrEqual(50_000 + 1);
+    expect(shorted).toBeGreaterThan(45_000);
+  });
+
+  it("bez nowego shorta na wyprzedaniu (RSI nisko, dno zakresu)", () => {
+    const falling = Array.from({ length: 40 }, (_, i) => 200 - i * 3);
+    const d0 = addDays(start, 39);
+    const closes = { A: series(start, [...falling, 80, 80]) };
+    const signal = [sig({ symbol: "A", madeOn: d0, direction: "down" })];
+    const guarded = simulate(signal, book(closes, { A: PLN_EQ }), {
+      start: d0,
+      end: addDays(d0, 2),
+      rules: { oversoldGuard: { rsi: 35, rangePct: 15 } },
+    });
+    expect(guarded.trades).toHaveLength(0);
+    const open = simulate(signal, book(closes, { A: PLN_EQ }), { start: d0, end: addDays(d0, 2) });
+    expect(open.trades).toHaveLength(1);
+  });
+
+  it("stop-loss krypto jest szerszy o mnożnik klasy", () => {
+    const d0 = addDays(start, 29);
+    const closes = { A: series(start, [...zigzag(30, 0.02), 100, 100]) };
+    const crypto: Instrument = { assetClass: "crypto", currency: "PLN" };
+    const run = (mult: number) =>
+      simulate([sig({ symbol: "A", madeOn: d0 })], book(closes, { A: crypto }), {
+        start: d0,
+        end: addDays(d0, 2),
+        rules: { stopSigma: 1, stopMultByClass: { crypto: mult } },
+      }).live[0].stop!;
+    expect(run(1.5) / run(1)).toBeCloseTo(1.5);
   });
 });
 

@@ -152,6 +152,12 @@ const GridInput = z
     /** Wymusza zaciąg z API, pomijając próg świeżości (przycisk „odśwież"). */
     force: z.boolean().optional().default(false),
     /**
+     * true = dociągnij nieświeże notowania z API przed odpowiedzią (strona
+     * woła to w tle). false = od razu to, co jest w bazie; z API tylko
+     * instrumenty bez żadnych notowań (świeżo dodane, podgląd z listy).
+     */
+    refresh: z.boolean().optional().default(false),
+    /**
      * Instrumenty z katalogu oglądane spoza watchlisty (lista obok wykresu):
      * ich notowania przychodzą razem z obserwowanymi, bez dodawania do listy.
      */
@@ -174,25 +180,27 @@ export const getMarketGrid = createServerFn({ method: "GET" })
     const symbols = [...watchlist, ...extra];
     const assets = symbols.map(assetBySymbol).filter((a): a is MarketAsset => Boolean(a));
 
-    // Jedno odświeżenie naraz na proces — równolegli czytelnicy czekają na
-    // ten sam zaciąg zamiast mnożyć żądania do darmowych API.
-    let errors = new Map<string, string>();
+    const refresh = (data?.refresh ?? false) || force;
+    const errors = new Map<string, string>();
     let didFetch = false;
-    if (refreshInFlight) {
-      await refreshInFlight.catch(() => undefined);
-      // Trwający zaciąg obejmował watchlistę, nie podgląd z listy obok
-      // wykresu — bez tego kliknięty instrument zostawał bez notowań aż do
-      // następnego odświeżenia (5 min) i wykres prosił o „obserwowane”.
-      const extraAssets = extra.map(assetBySymbol).filter((a): a is MarketAsset => Boolean(a));
-      if (extraAssets.length > 0) {
-        const r = await ingestQuotes(supabase, userId, extraAssets, days, force);
-        didFetch = r.didFetch;
-        errors = r.errors;
+    const ingest = async (list: MarketAsset[], forced: boolean) => {
+      // Jedno odświeżenie naraz na proces — równolegli czytelnicy czekają na
+      // ten sam zaciąg zamiast mnożyć żądania do darmowych API.
+      if (refreshInFlight) {
+        await refreshInFlight.catch(() => undefined);
+        // Trwający zaciąg obejmował watchlistę, nie podgląd z listy obok
+        // wykresu — ten dociągamy osobno.
+        const extraAssets = list.filter((a) => !watchedSet.has(a.symbol));
+        if (extraAssets.length > 0) {
+          const r = await ingestQuotes(supabase, userId, extraAssets, days, forced);
+          didFetch ||= r.didFetch;
+          for (const [k, v] of r.errors) errors.set(k, v);
+        }
+        return;
       }
-    } else {
-      const run = ingestQuotes(supabase, userId, assets, days, force).then((r) => {
-        didFetch = r.didFetch;
-        errors = r.errors;
+      const run = ingestQuotes(supabase, userId, list, days, forced).then((r) => {
+        didFetch ||= r.didFetch;
+        for (const [k, v] of r.errors) errors.set(k, v);
       });
       refreshInFlight = run.then(
         () => undefined,
@@ -203,7 +211,8 @@ export const getMarketGrid = createServerFn({ method: "GET" })
       } finally {
         refreshInFlight = null;
       }
-    }
+    };
+    if (refresh) await ingest(assets, force);
 
     const since = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
     // STRONICOWANE z tego samego powodu co w buildOutlook: dwadzieścia
@@ -211,21 +220,34 @@ export const getMarketGrid = createServerFn({ method: "GET" })
     // Supabase egzekwuje bez zgłaszania błędu. Bez tego wykresy pokazywały
     // najstarszy wycinek historii i wyglądały, jakby dane urwały się kilka
     // tygodni temu — ta sama awaria, którą przerobił moduł paliwowy.
-    const rows = await fetchAllPages<{
-      symbol: string;
-      quote_date: string;
-      close: number;
-      source: string;
-    }>((from, to) =>
-      supabase
-        .from("market_quotes")
-        .select("symbol, quote_date, close, source")
-        .in("symbol", symbols)
-        .gte("quote_date", since)
-        .order("quote_date", { ascending: true })
-        .order("symbol", { ascending: true })
-        .range(from, to),
-    );
+    const readRows = () =>
+      fetchAllPages<{
+        symbol: string;
+        quote_date: string;
+        close: number;
+        source: string;
+      }>((from, to) =>
+        supabase
+          .from("market_quotes")
+          .select("symbol, quote_date, close, source")
+          .in("symbol", symbols)
+          .gte("quote_date", since)
+          .order("quote_date", { ascending: true })
+          .order("symbol", { ascending: true })
+          .range(from, to),
+      );
+    let rows = await readRows();
+    if (!refresh) {
+      // Szybka ścieżka: instrument bez ani jednego notowania (świeżo dodany,
+      // podgląd spoza watchlisty) trzeba dociągnąć od razu — reszta czeka na
+      // odświeżenie w tle.
+      const have = new Set(rows.map((r) => r.symbol));
+      const empty = assets.filter((a) => !have.has(a.symbol));
+      if (empty.length > 0) {
+        await ingest(empty, false);
+        rows = await readRows();
+      }
+    }
 
     const bySymbol = new Map<string, Array<{ date: string; close: number; source: string }>>();
     for (const row of rows ?? []) {
@@ -278,6 +300,8 @@ export type MarketNews = {
   refreshedAt: string;
   /** Stan każdego kanału RSS z ostatnich 7 dni (panel „Źródła newsów”). */
   feeds: FeedHealth[];
+  /** true, gdy to wywołanie faktycznie zaciągnęło kanały (odświeżenie w tle). */
+  didIngest?: boolean;
 };
 
 const NewsInput = z
@@ -285,6 +309,11 @@ const NewsInput = z
     limit: z.number().int().min(5).max(200).optional().default(60),
     /** Zawęża do newsów dotyczących jednego instrumentu. */
     symbol: z.string().min(1).max(32).optional(),
+    /**
+     * true = zaciągnij kanały (gdy minął próg) przed odpowiedzią — strona woła
+     * to w tle. false = od razu to, co jest w bazie.
+     */
+    refresh: z.boolean().optional().default(false),
   })
   .optional();
 
@@ -303,7 +332,20 @@ export const getMarketNews = createServerFn({ method: "GET" })
     // żyją szybciej niż notowania, ale ocena każdej paczki kosztuje
     // wywołanie modelu.
     let ingestErrors: string[] = [];
-    if (Date.now() - lastNewsIngestAt > MIN_NEWS_REFRESH_MS) {
+    let didIngest = false;
+    // Po zimnym starcie pamięć jest pusta — próg liczymy od ostatniego
+    // zaciągu zapisanego w bazie (job sesji zaciąga newsy dwa razy dziennie).
+    if (data?.refresh && lastNewsIngestAt === 0) {
+      const { data: last } = await supabase
+        .from("market_news_items")
+        .select("fetched_at")
+        .order("fetched_at", { ascending: false })
+        .limit(1);
+      const t = last?.[0]?.fetched_at ? Date.parse(last[0].fetched_at) : NaN;
+      if (Number.isFinite(t)) lastNewsIngestAt = t;
+    }
+    if (data?.refresh && Date.now() - lastNewsIngestAt > MIN_NEWS_REFRESH_MS) {
+      didIngest = true;
       const keys = await loadModelKeys(supabase, userId);
       newsInFlight ??= ingestNews(supabase, userId, assets, keys)
         .then((result) => {
@@ -378,6 +420,7 @@ export const getMarketNews = createServerFn({ method: "GET" })
       errors: all.length === 0 ? ingestErrors : [],
       refreshedAt: new Date().toISOString(),
       feeds: feedHealth(healthRows, new Date()),
+      didIngest,
     };
   });
 

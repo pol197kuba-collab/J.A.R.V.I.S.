@@ -36,6 +36,14 @@ export type BreakerRow = {
 export type BreakerState = {
   /** true = graj bez wniosków. */
   off: boolean;
+  /**
+   * true = za mało par do oceny: wnioski są na próbie „na sucho” — model z
+   * wnioskami odpowiada, jego werdykt zapisujemy jako cień (lessons_off.shadow),
+   * a fundusz gra werdyktem AI. Wcześniej próba szła za prawdziwe pieniądze
+   * (diagnoza 2026-12-17: bezpiecznik włączony 12–14.12, próba 15–16.12,
+   * znów włączony 17.12).
+   */
+  shadow?: boolean;
   pairs: number;
   /** Suma wartości zagrań w % stawki (pewność × ruch po kosztach). */
   learnedPct: number;
@@ -84,14 +92,16 @@ export function lessonsBreaker(rows: BreakerRow[], now: number): BreakerState {
     aiPct += tradeValuePct(ai);
   }
   const off = pairs >= BREAKER_MIN_PAIRS && learnedPct < aiPct;
+  const shadow = pairs < BREAKER_MIN_PAIRS;
   const reasonPl =
     pairs < BREAKER_MIN_PAIRS
-      ? `za mało par z wnioskami w ${BREAKER_DAYS} dniach (${pairs} z ${BREAKER_MIN_PAIRS}) — wnioski grają`
+      ? `za mało par z wnioskami w ${BREAKER_DAYS} dniach (${pairs} z ${BREAKER_MIN_PAIRS}) — wnioski na próbie bez pieniędzy (gra werdykt AI)`
       : off
         ? `w ${BREAKER_DAYS} dniach z wnioskami ${fmt(learnedPct)} wobec ${fmt(aiPct)} bez nich (${pairs} par) — gra bez wniosków`
         : `w ${BREAKER_DAYS} dniach z wnioskami ${fmt(learnedPct)} wobec ${fmt(aiPct)} bez nich (${pairs} par) — wnioski grają`;
   return {
     off,
+    shadow,
     pairs,
     learnedPct: Math.round(learnedPct * 100) / 100,
     aiPct: Math.round(aiPct * 100) / 100,
@@ -103,3 +113,48 @@ export function lessonsBreaker(rows: BreakerRow[], now: number): BreakerState {
 /** Pewność „z wnioskami” nigdy ponad pewność AI dla tego samego instrumentu. */
 export const capConfidence = (learned: number, ai: number | null | undefined): number =>
   ai === null || ai === undefined ? learned : Math.min(learned, ai);
+
+/** Werdykt „z wnioskami” z próby na sucho — zapisany w lessons_off.shadow. */
+export type ShadowVerdict = { direction: "up" | "down" | "flat"; confidence: number };
+
+/** Cień z lessons_off (null, gdy wiersz nie był próbą). Czytamy ostrożnie: to JSON z bazy. */
+export function shadowOf(lessonsOff: unknown): ShadowVerdict | null {
+  if (!lessonsOff || typeof lessonsOff !== "object") return null;
+  const sh = (lessonsOff as { shadow?: unknown }).shadow;
+  if (!sh || typeof sh !== "object") return null;
+  const { direction, confidence } = sh as { direction?: unknown; confidence?: unknown };
+  if (direction !== "up" && direction !== "down" && direction !== "flat") return null;
+  if (typeof confidence !== "number" || !Number.isFinite(confidence)) return null;
+  return { direction, confidence };
+}
+
+/**
+ * Wiersz bezpiecznika z zapisanej prognozy. Próba na sucho liczy się jak
+ * prognoza z wnioskami — swoim cieniem, nie werdyktem AI, którym grał fundusz.
+ */
+export function breakerRowOf(r: {
+  source: string;
+  symbol: string;
+  madeAt: string;
+  direction: string;
+  confidence: number;
+  actualChangePct: number | null;
+  lessons: unknown;
+  lessonsOff: unknown;
+}): BreakerRow | null {
+  if (r.actualChangePct === null || !Number.isFinite(r.actualChangePct)) return null;
+  if (r.source !== "ai" && r.source !== "ai_learned") return null;
+  if (r.direction !== "up" && r.direction !== "down" && r.direction !== "flat") return null;
+  const sawLessons = Array.isArray(r.lessons) && r.lessons.length > 0;
+  const shadow = r.source === "ai_learned" ? shadowOf(r.lessonsOff) : null;
+  return {
+    source: r.source,
+    symbol: r.symbol,
+    madeAt: r.madeAt,
+    direction: shadow?.direction ?? r.direction,
+    confidence: shadow?.confidence ?? r.confidence,
+    actualChangePct: r.actualChangePct,
+    hadLessons:
+      sawLessons && (shadow !== null || r.lessonsOff === null || r.lessonsOff === undefined),
+  };
+}
