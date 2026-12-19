@@ -10,7 +10,14 @@ import type { Database, Json } from "@/integrations/supabase/types";
 import { fetchAllPages } from "@/lib/db/paginate";
 import type { PricePoint } from "@/lib/markets/series";
 import { addDays, DEFAULT_RULES, type LiveEvent } from "./engine";
-import { buildFund, type FundRun, type PredictionRow } from "./fund";
+import {
+  buildFund,
+  frozenBefore,
+  navDrift,
+  type FundRun,
+  type HistoryDrift,
+  type PredictionRow,
+} from "./fund";
 import { BASKET_SYMBOLS, CONTROL_HORIZON, MAIN_HORIZON } from "./players";
 import { parseFundSettings, rulesForPlayer, type FundSettings } from "./settings";
 
@@ -88,6 +95,8 @@ export function fundRows(run: FundRun, ownerId: string, portfolioIds: Map<string
 
 export type FundSummary = {
   start: string | null;
+  /** Zamrożone dni, które symulacja policzyła inaczej niż zapisano (null = zgodne). */
+  historyDrift?: HistoryDrift | null;
   players: {
     key: string;
     label: string;
@@ -221,8 +230,8 @@ export async function loadFundData(
 
 /** Symulacja z wczytanych danych — ta sama dla rankingu i dla diagnozy. */
 export function runFund(data: FundData, today: string): FundRun | null {
-  return buildFund(data.predictions, data.closes, today, data.events, (player) =>
-    rulesForPlayer(data.settings, player),
+  return buildFund(data.predictions, data.closes, today, data.events, (player, date) =>
+    rulesForPlayer(data.settings, player, date),
   );
 }
 
@@ -240,14 +249,39 @@ export async function recomputeFund(
   db: Db,
   ownerId: string,
   today = new Date().toISOString().slice(0, 10),
+  opts: PersistOptions = {},
 ): Promise<FundSummary> {
   const run = await computeFund(db, ownerId, today);
   if (!run) return { start: null, players: [] };
-  return persistFund(db, ownerId, run);
+  return persistFund(db, ownerId, run, { today, ...opts });
 }
 
-/** Zapis wyniku przeliczenia: portfele (upsert), zlecenia/pozycje/wycena (podmiana). */
-export async function persistFund(db: Db, ownerId: string, run: FundRun): Promise<FundSummary> {
+export type PersistOptions = {
+  /** Dziś (YYYY-MM-DD) — od niego liczy się granica zamrożenia. */
+  today?: string;
+  /**
+   * TYLKO jednorazowe przywrócenie historii (market-diagnose, tryb
+   * restore-fund-history) po naprawie błędu, który ją przepisał. Zwykłe
+   * przeliczenia nigdy tego nie ustawiają.
+   */
+  rewritePast?: boolean;
+};
+
+/**
+ * Zapis wyniku przeliczenia: portfele (upsert), zlecenia/pozycje/wycena.
+ * HISTORII NIE PRZEPISUJEMY: zlecenia i wyceny z dni przed
+ * frozenBefore(today) są tylko dopisywane, nigdy nadpisywane ani usuwane.
+ * Jeśli symulacja tych dni wyszła inaczej niż zapisana, to błąd (zmiana
+ * reguł wstecz) — wychodzi w historyDrift i w logu, a zapis jej nie utrwala.
+ */
+export async function persistFund(
+  db: Db,
+  ownerId: string,
+  run: FundRun,
+  opts: PersistOptions = {},
+): Promise<FundSummary> {
+  const today = opts.today ?? new Date().toISOString().slice(0, 10);
+  const frozen = opts.rewritePast ? null : frozenBefore(today);
   // KOLEJNOŚĆ MA ZNACZENIE: najpierw nowe wiersze, dopiero potem usunięcie
   // starych. Wcześniej było odwrotnie i odrzucony insert (2026-11-01:
   // ograniczenie executed_on > signal_on przy realizacji w ciągu dnia)
@@ -281,18 +315,47 @@ export async function persistFund(db: Db, ownerId: string, run: FundRun): Promis
     for (const p of created ?? []) ids.set(p.player, p.id);
   }
   const idList = run.players.map((p) => ids.get(p.key)).filter((x): x is string => !!x);
-  const rows = fundRows(run, ownerId, ids);
+  const all = fundRows(run, ownerId, ids);
+  const isOpen = (date: string): boolean => frozen === null || date >= frozen;
+  const rows = {
+    ...all,
+    orders: all.orders.filter((o) => isOpen(o.executed_on)),
+    nav: all.nav.filter((n) => isOpen(n.nav_date)),
+  };
+  const frozenNav = all.nav.filter((n) => !isOpen(n.nav_date));
+
+  // 1a. Strażnik: zamrożone dni w bazie kontra symulacja.
+  let historyDrift: HistoryDrift | null = null;
+  if (frozen !== null && frozenNav.length > 0) {
+    const stored = await fetchAllPages<{ portfolio_id: string; nav_date: string; nav_pln: number }>(
+      (from, to) =>
+        db
+          .from("fund_nav_daily")
+          .select("portfolio_id, nav_date, nav_pln")
+          .in("portfolio_id", idList)
+          .lt("nav_date", frozen)
+          .order("portfolio_id", { ascending: true })
+          .order("nav_date", { ascending: true })
+          .range(from, to),
+    );
+    historyDrift = navDrift(
+      stored.map((r) => ({ key: `${r.portfolio_id}|${r.nav_date}`, navPln: Number(r.nav_pln) })),
+      frozenNav.map((r) => ({ key: `${r.portfolio_id}|${r.nav_date}`, navPln: r.nav_pln })),
+    );
+    if (historyDrift) {
+      console.warn(
+        `[fund] UWAGA: symulacja zmieniła ${historyDrift.days} zamrożonych wycen (max ${historyDrift.maxPln.toFixed(0)} zł, od ${historyDrift.firstKey.split("|")[1]}) — historia w bazie zostaje bez zmian.`,
+      );
+    }
+  }
 
   // 2. Zlecenia: wstaw nowe, a gdy coś się nie uda — wycofaj wstawione;
   //    stare usuwamy dopiero po udanym wstawieniu wszystkich.
-  const oldOrders = await fetchAllPages<{ id: string }>((from, to) =>
-    db
-      .from("fund_orders")
-      .select("id")
-      .in("portfolio_id", idList)
-      .order("id", { ascending: true })
-      .range(from, to),
-  );
+  const oldOrders = await fetchAllPages<{ id: string }>((from, to) => {
+    let q = db.from("fund_orders").select("id").in("portfolio_id", idList);
+    if (frozen !== null) q = q.gte("executed_on", frozen);
+    return q.order("id", { ascending: true }).range(from, to);
+  });
   const inserted: string[] = [];
   try {
     for (let i = 0; i < rows.orders.length; i += CHUNK) {
@@ -338,6 +401,14 @@ export async function persistFund(db: Db, ownerId: string, run: FundRun): Promis
       .upsert(rows.nav.slice(i, i + CHUNK), { onConflict: "portfolio_id,nav_date" });
     if (error) throw new Error(`fund_nav_daily: ${error.message}`);
   }
+  // Zamrożone dni: tylko brakujące (ON CONFLICT DO NOTHING), nigdy nadpisanie.
+  for (let i = 0; i < frozenNav.length; i += CHUNK) {
+    const { error } = await db.from("fund_nav_daily").upsert(frozenNav.slice(i, i + CHUNK), {
+      onConflict: "portfolio_id,nav_date",
+      ignoreDuplicates: true,
+    });
+    if (error) throw new Error(`fund_nav_daily: ${error.message}`);
+  }
   await db.from("fund_nav_daily").delete().in("portfolio_id", idList).lt("nav_date", run.start);
   await db.from("fund_nav_daily").delete().in("portfolio_id", idList).gt("nav_date", run.end);
 
@@ -360,6 +431,7 @@ export async function persistFund(db: Db, ownerId: string, run: FundRun): Promis
 
   return {
     start: run.start,
+    historyDrift,
     players: run.players.map((p) => ({
       key: p.key,
       label: p.label,

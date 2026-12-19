@@ -7,6 +7,7 @@ import {
   parseFundSettings,
   rulesForPlayer,
   rulesFromSettings,
+  withSettingsHistory,
 } from "./settings";
 
 describe("fund settings", () => {
@@ -65,7 +66,7 @@ describe("fund settings", () => {
 
   it("describes the knobs in words", () => {
     expect(describeSettings(DEFAULT_FUND_SETTINGS.global)).toBe(
-      "do 20% portfela w jednej pozycji · dźwignia do 2× · gra też na spadki (shorty do 60% kapitału, nie na wyprzedaniu) · z stop-lossem i take-profitem · stawka mniejsza na zmiennych instrumentach",
+      "do 20% portfela w jednej pozycji · dźwignia do 2× · gra też na spadki (nie na wyprzedaniu) · z stop-lossem i take-profitem · stawka mniejsza na zmiennych instrumentach",
     );
   });
 
@@ -87,5 +88,51 @@ describe("parseFundSettings — instrumenty XTB", () => {
     expect(p.xtbExtra).toEqual(["SOL", "SPY.US"]);
     expect(p.xtbExclude).toEqual(["LINK"]);
     expect(parseFundSettings({ universe: "kosmos" }).universe).toBe("xtb");
+  });
+});
+
+describe("zmiana ustawień działa od dnia zapisu", () => {
+  const prev = DEFAULT_FUND_SETTINGS;
+  const bolder = {
+    ...DEFAULT_FUND_SETTINGS,
+    global: { ...DEFAULT_FUND_SETTINGS.global, aggressiveness: 5 as const },
+  };
+  const ai = { key: "ai", kind: "source" as const };
+
+  it("stare pokrętła idą do historii; dni sprzed zmiany grają na nich", () => {
+    const saved = withSettingsHistory(prev, bolder, "2026-12-20");
+    expect(saved.history).toEqual([
+      { until: "2026-12-20", global: prev.global, overrides: prev.overrides },
+    ]);
+    const old = rulesForPlayer(saved, ai, "2026-12-19").maxWeight;
+    const now = rulesForPlayer(saved, ai, "2026-12-20").maxWeight;
+    expect(old).toBe(rulesFromSettings(prev.global).maxWeight);
+    expect(now).toBe(rulesFromSettings(bolder.global).maxWeight);
+    expect(rulesForPlayer(saved, ai).maxWeight).toBe(now);
+  });
+
+  it("historia przeżywa zapis i odczyt z bazy; klient jej nie podmieni", () => {
+    const saved = withSettingsHistory(prev, bolder, "2026-12-20");
+    expect(parseFundSettings(JSON.parse(JSON.stringify(saved)))).toEqual(saved);
+    const forged = withSettingsHistory(saved, { ...bolder, history: [] }, "2026-12-21");
+    expect(forged.history).toEqual(saved.history);
+  });
+
+  it("bez zmiany pokręteł nic nie dopisuje; druga zmiana tego dnia też nie", () => {
+    expect(withSettingsHistory(prev, { ...prev, liveEveryMin: 30 }, "2026-12-20").history).toEqual(
+      [],
+    );
+    const once = withSettingsHistory(prev, bolder, "2026-12-20");
+    const twice = withSettingsHistory(
+      once,
+      { ...bolder, global: { ...bolder.global, leverage: 1 } },
+      "2026-12-20",
+    );
+    expect(twice.history).toHaveLength(1);
+  });
+
+  it("dzień startu tylko w przód", () => {
+    const saved = withSettingsHistory(prev, { ...prev, startOn: "2026-10-01" }, "2026-12-20");
+    expect(saved.startOn).toBe(prev.startOn);
   });
 });

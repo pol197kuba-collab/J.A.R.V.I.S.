@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "recompute = przelicz i zapisz dziś; latest = ostatnia zapisana; history = ustalenia z kolejnych dni; rules-ab = pomiar reguł funduszu (tylko odczyt)"
+        description: "recompute = przelicz i zapisz dziś; latest = ostatnia zapisana; history = ustalenia z kolejnych dni; rules-ab = pomiar reguł funduszu (tylko odczyt); restore-fund-history = jednorazowe przywrócenie historii funduszu po błędzie (zapis!)"
         type: choice
-        options: [recompute, latest, history, rules-ab]
+        options: [recompute, latest, history, rules-ab, restore-fund-history]
         default: recompute
       json:
         description: "Pełny raport JSON zamiast markdown"
@@ -35,7 +35,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Diagnose
-        if: ${{ inputs.mode != 'rules-ab' }}
+        if: ${{ inputs.mode != 'rules-ab' && inputs.mode != 'restore-fund-history' }}
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -52,3 +52,10 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           JARVIS_OWNER_ID: ${{ secrets.JARVIS_OWNER_ID }}
         run: npx --yes tsx@4.21.0 scripts/fund-rules-ab.ts
+      - name: Restore fund history (one-off write)
+        if: ${{ inputs.mode == 'restore-fund-history' }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          JARVIS_OWNER_ID: ${{ secrets.JARVIS_OWNER_ID }}
+        run: npx --yes tsx@4.21.0 scripts/fund-restore-history.ts

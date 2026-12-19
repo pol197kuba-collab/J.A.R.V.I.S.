@@ -190,11 +190,51 @@ export const DEFAULT_RULES: FundRules = {
   stopSigma: 1,
   takeSigma: 1.5,
   volLookback: 20,
-  stopMultByClass: { crypto: 1.5 },
-  volTargetDaily: 0.03,
-  maxShortShare: 0.6,
-  oversoldGuard: { rsi: 35, rangePct: 15 },
+  // Reguły dodane później nie działają wstecz: tu są wyłączone, a włączają
+  // je ery z RULE_ERAS od dnia wdrożenia.
+  stopMultByClass: {},
+  volTargetDaily: null,
+  maxShortShare: null,
+  oversoldGuard: null,
 };
+
+/**
+ * HISTORII NIE PRZELICZAMY. Fundusz odtwarza grę od pierwszej prognozy, więc
+ * każda zmiana reguł musi dostać nową erę od dnia wdrożenia (from = pierwszy
+ * dzień, w którym obowiązuje) — dni wcześniejsze grają dokładnie na regułach
+ * swojej ery. Nigdy nie zmieniaj DEFAULT_RULES ani istniejącej ery: dopisz
+ * nową. Test „historia się nie zmienia” (fund.test.ts) tego pilnuje.
+ */
+export type RuleEra = { from: string; rules: Partial<FundRules> };
+
+export const RULE_ERAS: readonly RuleEra[] = [
+  {
+    // Od 19.12 (PR #266 + poprawka tego samego dnia). Limit shortów 60%
+    // (maxShortShare) wypadł: pomiar 19.12 (scripts/fund-rules-ab.ts) — sam
+    // ściął AI 7d z +32,6% do +10,9%, AI z +18,5% do +8,7%, bo przewaga botów
+    // to właśnie shorty. Bez niego trzy pozostałe reguły: AI 7d +32,7%,
+    // AI +31,1%, Sygnały +47,4%, AI z wnioskami +11,3%, przy dużo mniejszym DD.
+    from: "2026-12-19",
+    rules: {
+      stopMultByClass: { crypto: 1.5 },
+      volTargetDaily: 0.03,
+      oversoldGuard: { rsi: 35, rangePct: 15 },
+    },
+  },
+];
+
+/** Reguły obowiązujące danego dnia (DEFAULT_RULES + ery do tego dnia włącznie). */
+export function rulesOn(date: string, eras: readonly RuleEra[] = RULE_ERAS): FundRules {
+  let out: FundRules = { ...DEFAULT_RULES };
+  for (const e of [...eras].sort((a, b) => a.from.localeCompare(b.from))) {
+    if (e.from <= date) out = { ...out, ...e.rules };
+  }
+  return out;
+}
+
+/** Reguły obowiązujące dziś — do opisów w UI i rachunków „od teraz”. */
+export const currentRules = (today = new Date().toISOString().slice(0, 10)): FundRules =>
+  rulesOn(today);
 
 export type Instrument = { assetClass: AssetClass; currency: string };
 
@@ -408,9 +448,22 @@ type Live = {
 export function simulate(
   signals: FundSignal[],
   book: PriceBook,
-  opts: { start: string; end: string; rules?: Partial<FundRules>; events?: LiveEvent[] },
+  opts: {
+    start: string;
+    end: string;
+    /** Reguły gracza: stałe albo zależne od dnia (ustawienia zmieniane w czasie). */
+    rules?: Partial<FundRules> | ((date: string) => Partial<FundRules>);
+    events?: LiveEvent[];
+    /** Ery reguł silnika (domyślnie RULE_ERAS). */
+    eras?: readonly RuleEra[];
+  },
 ): SimResult {
-  const rules: FundRules = { ...DEFAULT_RULES, ...opts.rules };
+  const eras = opts.eras ?? RULE_ERAS;
+  const playerRules = (date: string): Partial<FundRules> =>
+    typeof opts.rules === "function" ? opts.rules(date) : (opts.rules ?? {});
+  /** Każdy dzień gra na regułach swojej ery — nigdy na późniejszych. */
+  const rulesAt = (date: string): FundRules => ({ ...rulesOn(date, eras), ...playerRules(date) });
+  let rules: FundRules = rulesAt(opts.start);
   const prices = new Prices(book.closes);
   const bySignalDay = new Map<string, FundSignal[]>();
   for (const s of signals) {
@@ -627,6 +680,7 @@ export function simulate(
     };
 
   for (let date = opts.start; date <= opts.end; date = addDays(date, 1)) {
+    rules = rulesAt(date);
     // 0. Zdarzenia z przebiegu na żywo, w kolejności czasu — przed
     //    zamknięciem dnia, bo zdarzyły się w jego trakcie.
     const todaySignals = bySignalDay.get(date) ?? [];

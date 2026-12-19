@@ -45,6 +45,8 @@ const variants: [string, Partial<FundRules>][] = [
     ([k, v]) => [`tylko ${k}`, { ...OFF, ...v }] as [string, Partial<FundRules>],
   ),
   ["wszystkie nowe", ALL],
+  // Bez nadpisań: tak, jak liczy ranking — ery z RULE_ERAS (stare do 18.12).
+  ["OBECNE (ery)", {}],
   ...Object.keys(ON).map(
     (k) => [`wszystkie bez ${k}`, { ...ALL, ...pick(OFF, k) }] as [string, Partial<FundRules>],
   ),
@@ -105,8 +107,8 @@ async function main(): Promise<void> {
   }
   const runs = new Map<string, FundRun>();
   for (const [name, v] of variants) {
-    const run = buildFund(data.predictions, data.closes, today, data.events, (player) => ({
-      ...rulesForPlayer(data.settings, player),
+    const run = buildFund(data.predictions, data.closes, today, data.events, (player, date) => ({
+      ...rulesForPlayer(data.settings, player, date),
       ...v,
     }));
     if (run) runs.set(name, run);
