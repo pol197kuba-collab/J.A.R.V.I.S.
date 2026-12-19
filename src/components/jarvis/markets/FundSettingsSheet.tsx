@@ -1,7 +1,7 @@
 // Ustawienia funduszu (/rynki): proste pokrętła zamiast parametrów silnika.
 // Zakładki: „Wspólne” (wszyscy gracze-prognozy) i każdy gracz AI, który może
 // mieć własne. Koszyk i małpa grają zawsze na domyślnych — inaczej przestają
-// być punktem odniesienia. Zapis = przeliczenie gry od dnia startu.
+// być punktem odniesienia. Zapis działa od dziś — przeszłości nie przeliczamy.
 
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -175,7 +175,7 @@ export function FundSettingsSheet({
       qc.invalidateQueries({ queryKey: ["fund"] });
       qc.invalidateQueries({ queryKey: ["fund-settings"] });
       qc.invalidateQueries({ queryKey: ["fund-player"] });
-      toast.success("Zapisano — gra przeliczona od dnia startu");
+      toast.success("Zapisano — nowe ustawienia grają od dziś");
       onOpenChange(false);
     },
     onError: (err) =>
@@ -199,8 +199,8 @@ export function FundSettingsSheet({
             Ustawienia funduszu
           </SheetTitle>
           <SheetDescription className="text-[11px]">
-            Zapis przelicza całą grę od dnia startu na nowych zasadach. Koszyk i małpa zawsze grają
-            na domyślnych — to punkt odniesienia.
+            Nowe ustawienia grają od dziś — to, co już się wydarzyło, zostaje bez zmian. Koszyk i
+            małpa zawsze grają na domyślnych — to punkt odniesienia.
           </SheetDescription>
         </SheetHeader>
 
@@ -213,6 +213,7 @@ export function FundSettingsSheet({
               <input
                 type="date"
                 value={draft.startOn}
+                min={settings.startOn}
                 max={new Date().toISOString().slice(0, 10)}
                 onChange={(e) => e.target.value && setDraft({ ...draft, startOn: e.target.value })}
                 className="mt-1.5 h-8 w-full rounded border border-primary/20 bg-transparent px-2 font-mono text-[12px] text-foreground"
@@ -347,7 +348,7 @@ export function FundSettingsSheet({
               }
               className="font-display h-9 border border-primary/50 px-4 text-[10px] sm:text-[11px] uppercase tracking-widest text-primary transition hover:bg-primary/20 disabled:opacity-40"
             >
-              {mutation.isPending ? "Przeliczam…" : "Zapisz i przelicz"}
+              {mutation.isPending ? "Zapisuję…" : "Zapisz od dziś"}
             </button>
             <button
               type="button"

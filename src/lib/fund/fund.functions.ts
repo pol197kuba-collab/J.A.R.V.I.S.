@@ -14,7 +14,12 @@ import { fetchAllPages } from "@/lib/db/paginate";
 import { logServerError } from "@/lib/system/logServerError";
 import type { FundMetrics } from "./metrics";
 import { PLAYERS, type PlayerKind } from "./players";
-import { DEFAULT_FUND_SETTINGS, parseFundSettings, type FundSettings } from "./settings";
+import {
+  DEFAULT_FUND_SETTINGS,
+  parseFundSettings,
+  withSettingsHistory,
+  type FundSettings,
+} from "./settings";
 import { summarizePlayer, type PlayerSummary, type SummaryOrder } from "./summary";
 
 /** Ile ostatnich transakcji na gracza trafia do panelu. */
@@ -308,7 +313,14 @@ export const saveFundSettings = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => z.object({ settings: z.unknown() }).parse(input))
   .handler(async ({ context, data }) => {
     const { supabase, userId } = context;
-    const settings = parseFundSettings(data.settings);
+    const { loadFundSettings, recomputeFund } = await import("./fund.server");
+    // Zmiana działa od dziś: stare pokrętła idą do historii, przeszłość gra dalej na nich.
+    const prev = await loadFundSettings(supabase, userId);
+    const settings = withSettingsHistory(
+      prev,
+      parseFundSettings(data.settings),
+      new Date().toISOString().slice(0, 10),
+    );
     const { error } = await supabase.from("fund_settings").upsert(
       {
         owner_id: userId,
@@ -321,7 +333,6 @@ export const saveFundSettings = createServerFn({ method: "POST" })
       await logServerError(supabase, userId, "fund.settings.save", error);
       throw new Error(error.message);
     }
-    const { recomputeFund } = await import("./fund.server");
     try {
       const summary = await recomputeFund(supabase, userId);
       return { settings, summary };

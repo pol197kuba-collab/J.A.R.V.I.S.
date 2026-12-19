@@ -373,6 +373,32 @@ its routes on another provider's map, which is exactly what the HUD look needs.
 - **Quota:** keep TomTom calls cheap — queries refetch every 5 min only while
   the result is live, every 30 min for a planned departure.
 
+## NIGDY nie przeliczamy historii (decyzja właściciela, 2026-12-19)
+
+**Co było, to było.** Żadna zmiana — reguł funduszu, ustawień, promptów,
+wniosków, kodu silnika — nie może zmienić wyniku dnia, który już minął.
+Przeliczenie wstecz to zakłamywanie tego, co się wydarzyło (18.12 nowe reguły
+ryzyka przeliczyły całą grę i AI 7d spadło w rankingu z +39% do +8,5% — tego
+nie wolno powtórzyć).
+
+- **Reguły funduszu mają ery** (`RULE_ERAS` w `src/lib/fund/engine.ts`): zmiana
+  reguł = NOWA era od dnia wdrożenia. Nigdy nie zmieniaj `DEFAULT_RULES` ani
+  istniejącej ery (wyjątek: era z dnia, który jeszcze trwa). Test „historia
+  się nie zmienia” w `fund.test.ts` tego pilnuje.
+- **Ustawienia funduszu działają od dnia zapisu:** `withSettingsHistory`
+  (`settings.ts`) odkłada stare pokrętła do `history`, `rulesForPlayer` bierze
+  dzień; dzień startu gry tylko w przód.
+- **Baza jest zamrożona:** `persistFund` nie nadpisuje ani nie usuwa zleceń i
+  wycen sprzed `frozenBefore(today)` (ostatnie `FUND_OPEN_DAYS` = 4 dni, jak
+  `QUOTE_REVISE_DAYS` dla notowań); różnicę symulacji z zapisem zgłasza
+  `historyDrift` + ostrzeżenie w logu. `rewritePast` tylko do jednorazowego
+  naprawienia szkody (`market-diagnose`, tryb `restore-fund-history`), na
+  wyraźne polecenie właściciela.
+- To samo dotyczy innych modułów: nowe pole/format = nowa wersja, stare
+  wiersze zostają (`FEATURES_VERSION`, notowania insert-only itd.).
+- Mierzenie „co by było, gdyby” wolno (`scripts/fund-rules-ab.ts`, tylko
+  odczyt), ale wynik idzie do raportu, nigdy do rankingu.
+
 ## Rynki: diagnoza botów, logi predykcji, XTB (`/rynki`)
 
 Before changing any market bot (typer prompt, lessons, fund rules), **read
@@ -419,12 +445,15 @@ logs without DB access). Locally: `scripts/market-diagnose.ts`.
   AI's verdict; the lessons verdict goes to `lessons_off.shadow`
   (`breakerRowOf` / `shadowOf`), and the breaker and the diagnosis A/B judge
   that shadow. Lessons only trade for real after beating AI on ≥ 15 pairs.
-- **Fund risk rules (2026-12-18, `DEFAULT_RULES`):** stake scaled by
+- **Fund risk rules (era from 2026-12-19, `RULE_ERAS`):** stake scaled by
   volatility (`volTargetDaily` 3%/day, never upsized), crypto stop-loss ×1.5
-  (`stopMultByClass`), shorts ≤ 60% of capital (`maxShortShare`), no new or
-  bigger short when RSI14 ≤ 35 at the bottom 15% of the 60-session range
-  (`oversoldGuard`, judged on the forecast's day). The diagnosis has a
-  side × RSI slice (`byRsi`) to keep checking the last one.
+  (`stopMultByClass`), no new or bigger short when RSI14 ≤ 35 at the bottom
+  15% of the 60-session range (`oversoldGuard`, judged on the forecast's
+  day). The 60% short cap (`maxShortShare`) was measured and dropped the same
+  day: alone it cut AI 7d from +32.6% to +10.9% — the bots' edge is shorts.
+  Measure any new rule with `scripts/fund-rules-ab.ts` (Market diagnose, mode
+  `rules-ab`) before adding it as a new era. The diagnosis has a side × RSI
+  slice (`byRsi`) to keep checking the guard.
 - **Quote history is immutable:** `persistSeries` overwrites only the last
   `QUOTE_REVISE_DAYS` (4) days; older days are insert-only. Overwriting 120
   days on every refresh rewrote the whole fund simulation backwards.

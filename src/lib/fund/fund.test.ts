@@ -6,6 +6,8 @@ import {
   HORIZON_EXIT_REASON,
   leverageFor,
   MARGIN_CALL_REASON,
+  RULE_ERAS,
+  rulesOn,
   simulate as engineSimulate,
   STOP_LOSS_REASON,
   TAKE_PROFIT_REASON,
@@ -13,7 +15,9 @@ import {
   type FundSignal,
   type Instrument,
   type PriceBook,
+  type RuleEra,
 } from "./engine";
+import { frozenBefore, navDrift } from "./fund";
 import { computeMetrics } from "./metrics";
 import { BASKET_SYMBOLS, basketSignals, monkeySignals, PLAYERS, PLAYER_STYLE } from "./players";
 
@@ -827,5 +831,93 @@ describe("odczyt prognoz funduszu", () => {
     expect(PREDICTION_COLUMNS.split(",").map((c) => c.trim())).toEqual(
       expect.arrayContaining(["made_at", "horizon_days", "stale", "made_on"]),
     );
+  });
+});
+
+describe("historia się nie zmienia (ery reguł)", () => {
+  const start = "2026-10-01";
+  const sym = ["A", "B", "C", "D"];
+  // Spadki co dzień: shorty zarabiają, więc limit shortów od ery zmienia wynik.
+  const closes = Object.fromEntries(
+    sym.map((s) => [
+      s,
+      series(
+        start,
+        Array.from({ length: 12 }, (_, i) => 100 - i * 2),
+      ),
+    ]),
+  );
+  const inst = Object.fromEntries(sym.map((s) => [s, PLN_EQ]));
+  const signals = days(start, 10).flatMap((d) =>
+    sym.map((s) => sig({ symbol: s, madeOn: d, direction: "down" })),
+  );
+  const run = (eras: RuleEra[]) =>
+    engineSimulate(signals, book(closes, inst), { start, end: addDays(start, 11), eras });
+
+  it("nowa era nie zmienia ani jednego dnia przed swoim startem", () => {
+    const cut = addDays(start, 6);
+    const before = run([]);
+    const after = run([{ from: cut, rules: { maxShortShare: 0.1, maxWeight: 0.05 } }]);
+    const navBefore = before.nav.filter((n) => n.date < cut);
+    expect(after.nav.filter((n) => n.date < cut)).toEqual(navBefore);
+    expect(after.trades.filter((t) => t.executedOn < cut)).toEqual(
+      before.trades.filter((t) => t.executedOn < cut),
+    );
+    // …a od dnia ery gra już inaczej.
+    expect(after.nav.at(-1)!.navPln).not.toBeCloseTo(before.nav.at(-1)!.navPln, 0);
+  });
+
+  it("reguły gracza też mogą zależeć od dnia (zmiana ustawień od dnia zapisu)", () => {
+    const cut = addDays(start, 6);
+    const flat = engineSimulate(signals, book(closes, inst), {
+      start,
+      end: addDays(start, 11),
+      rules: { maxWeight: 0.2 },
+      eras: [],
+    });
+    const changed = engineSimulate(signals, book(closes, inst), {
+      start,
+      end: addDays(start, 11),
+      rules: (d) => ({ maxWeight: d < cut ? 0.2 : 0.05 }),
+      eras: [],
+    });
+    expect(changed.nav.filter((n) => n.date < cut)).toEqual(flat.nav.filter((n) => n.date < cut));
+  });
+
+  it("reguły ryzyka z 18.12 działają dopiero od 19.12; limitu shortów nie ma", () => {
+    expect(rulesOn("2026-12-18")).toEqual(DEFAULT_RULES);
+    const now = rulesOn("2026-12-19");
+    expect(now.volTargetDaily).toBe(0.03);
+    expect(now.oversoldGuard).toEqual({ rsi: 35, rangePct: 15 });
+    expect(now.stopMultByClass).toEqual({ crypto: 1.5 });
+    expect(now.maxShortShare).toBeNull();
+  });
+
+  it("ery są dopisywane, nie przepisywane: posortowane, każda od innego dnia", () => {
+    const froms = RULE_ERAS.map((e) => e.from);
+    expect([...froms].sort()).toEqual(froms);
+    expect(new Set(froms).size).toBe(froms.length);
+    expect(froms[0]).toBe("2026-12-19");
+  });
+});
+
+describe("strażnik zamrożonej historii", () => {
+  it("zamraża wszystko przed ostatnimi 4 dniami", () => {
+    expect(frozenBefore("2026-12-19")).toBe("2026-12-15");
+  });
+
+  it("wykrywa dni, które symulacja policzyła inaczej niż zapisano", () => {
+    const stored = [
+      { key: "p|2026-12-01", navPln: 100_000 },
+      { key: "p|2026-12-02", navPln: 101_000 },
+    ];
+    expect(navDrift(stored, [...stored])).toBeNull();
+    expect(
+      navDrift(stored, [
+        { key: "p|2026-12-01", navPln: 100_000.5 },
+        { key: "p|2026-12-02", navPln: 99_000 },
+        { key: "p|2026-12-03", navPln: 1 },
+      ]),
+    ).toEqual({ days: 1, maxPln: 2_000, firstKey: "p|2026-12-02" });
   });
 });
