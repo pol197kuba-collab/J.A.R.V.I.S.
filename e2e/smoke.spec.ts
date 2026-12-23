@@ -2,14 +2,8 @@
 // notatka widoczna w /notes. Regresje z etapu 5 (#230–#232) złapał
 // właściciel, nie testy — ten test przechodzi tę samą drogę co człowiek.
 import { expect, test } from "@playwright/test";
-import {
-  E2E_EMAIL,
-  E2E_PASSWORD,
-  LIVE_NOTE_TITLE,
-  LIVE_NOTE_WAIT_MS,
-  MOCK_REPLY,
-  NOTE_TITLE,
-} from "./fixtures";
+import { login, openModule } from "./app";
+import { LIVE_NOTE_TITLE, LIVE_NOTE_WAIT_MS, MOCK_REPLY, NOTE_TITLE } from "./fixtures";
 import { insertNoteOutsideApp, isToolEnabledFor } from "./localDb";
 
 // Przy błędzie: adres i widoczny tekst do logu CI (zrzut ekranu jest
@@ -25,18 +19,10 @@ test.afterEach(async ({ page }, testInfo) => {
 });
 
 test("logowanie → czat → odpowiedź → notatka w /notes", async ({ page }) => {
-  // Klasyczne wejście (bez sceny 3D) — test sprawdza przepływ, nie animację.
-  await page.goto("/?loginScene=0");
-  await page.getByRole("button", { name: /Engage JARVIS/i }).click();
-
-  await page.locator('input[type="email"]').fill(E2E_EMAIL);
-  await page.locator('input[type="password"]').fill(E2E_PASSWORD);
-  await page.getByRole("button", { name: /Request Access/i }).click();
-
-  // Po sekwencji startowej aplikacja otwiera ekran domowy trybu HUD: /jarvis
+  // Logowanie: e2e/app.ts. Po sekwencji startowej aplikacja otwiera ekran domowy trybu HUD: /jarvis
   // z konsolą czatu (MODE_HOME).
+  await login(page);
   const input = page.getByPlaceholder("wpisz komendę dla J.A.R.V.I.S.…");
-  await input.waitFor({ timeout: 60_000 });
   await input.fill("Zapisz notatkę: kupić mleko");
   await input.press("Enter");
 
@@ -45,12 +31,7 @@ test("logowanie → czat → odpowiedź → notatka w /notes", async ({ page }) 
 
   // Do notatek wewnątrz aplikacji (przeładowanie wróciłoby do /jarvis):
   // paleta modułów Ctrl+K.
-  await page.keyboard.press("Control+k");
-  await page.getByPlaceholder("Przejdź do modułu…").fill("Notatki");
-  // Konkretna pozycja, nie pierwsza z listy — „Mózg” też pasuje do „notatki”
-  // (słowa kluczowe) i bywa wyżej.
-  await page.getByRole("option", { name: "Notatki", exact: true }).click();
-  await expect(page).toHaveURL(/\/notes/, { timeout: 30_000 });
+  await openModule(page, "Notatki", "/notes");
   await expect(page.getByText(NOTE_TITLE)).toBeVisible({ timeout: 30_000 });
 
   // Etap 7: notatka zapisana poza aplikacją (job, inne urządzenie) pojawia się
@@ -60,17 +41,8 @@ test("logowanie → czat → odpowiedź → notatka w /notes", async ({ page }) 
 });
 
 test("Agent Hub → zakładka Narzędzia: macierz narzędzie × agent", async ({ page }) => {
-  await page.goto("/?loginScene=0");
-  await page.getByRole("button", { name: /Engage JARVIS/i }).click();
-  await page.locator('input[type="email"]').fill(E2E_EMAIL);
-  await page.locator('input[type="password"]').fill(E2E_PASSWORD);
-  await page.getByRole("button", { name: /Request Access/i }).click();
-  await page.getByPlaceholder("wpisz komendę dla J.A.R.V.I.S.…").waitFor({ timeout: 60_000 });
-
-  await page.keyboard.press("Control+k");
-  await page.getByPlaceholder("Przejdź do modułu…").fill("Agent Hub");
-  await page.getByRole("option", { name: "Agent Hub", exact: true }).click();
-  await expect(page).toHaveURL(/\/agent-hub/, { timeout: 30_000 });
+  await login(page);
+  await openModule(page, "Agent Hub", "/agent-hub");
 
   await page.getByRole("tab", { name: "Narzędzia" }).click();
   await expect(page.getByText(/NARZĘDZIA AGENTÓW/i)).toBeVisible({ timeout: 30_000 });
