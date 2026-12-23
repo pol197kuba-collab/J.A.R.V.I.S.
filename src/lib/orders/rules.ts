@@ -201,6 +201,19 @@ export function evaluateOrder(
   };
 }
 
+/**
+ * Czy ten ruch był już zgłoszony: warunek zmiany wyzwolony drugi raz przez
+ * ten sam punkt serii.
+ *
+ * W weekend ostatnim notowaniem akcji jest wciąż piątek, więc „spadek o 5%”
+ * meldował się po każdym wyciszeniu od nowa, choć nic się nie wydarzyło.
+ * Warunki poziomu tego nie dotyczą: przypominają, dopóki cena jest za progiem.
+ */
+export function isRepeatedChange(hit: OrderHit, lastValueDate: string | null): boolean {
+  const isLevel = hit.order.condition === "level_above" || hit.order.condition === "level_below";
+  return !isLevel && lastValueDate !== null && hit.valueDate <= lastValueDate;
+}
+
 /** Etykiety potrzebne do złożenia meldunku po ludzku. */
 export type SubjectLabels = {
   /** Nazwa czytelna dla człowieka, np. „Bitcoin" albo „ON Ekodiesel". */

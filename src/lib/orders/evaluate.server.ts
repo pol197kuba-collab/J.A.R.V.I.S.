@@ -10,7 +10,13 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, Json } from "@/integrations/supabase/types";
 import { notifyOwner } from "@/lib/notifications/notify.server";
 import { fuelProductByCode, labelsFor } from "./subjects";
-import { evaluateOrder, formatHit, type SeriesPoint, type StandingOrder } from "./rules";
+import {
+  evaluateOrder,
+  formatHit,
+  isRepeatedChange,
+  type SeriesPoint,
+  type StandingOrder,
+} from "./rules";
 import type { SubjectKind } from "./rules";
 
 type Db = SupabaseClient<Database>;
@@ -61,6 +67,28 @@ const toOrder = (row: OrderRow): StandingOrder => ({
 
 const sinceDate = (days: number, now: Date): string =>
   new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * Dzień notowania z ostatniego meldunku tego rozkazu; null, gdy meldunku nie
+ * ma (np. usunięty) albo odczyt się nie udał — wtedy lepiej zameldować.
+ */
+async function lastReportedValueDate(
+  db: Db,
+  ownerId: string,
+  orderId: string,
+): Promise<string | null> {
+  const { data } = await db
+    .from("notifications")
+    .select("payload")
+    .eq("owner_id", ownerId)
+    .eq("kind", "standing_order")
+    .eq("payload->>order_id", orderId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const valueDate = (data?.payload as { value_date?: unknown } | null | undefined)?.value_date;
+  return typeof valueDate === "string" ? valueDate : null;
+}
 
 /** Notowania instrumentu w kształcie oczekiwanym przez ewaluator. */
 async function marketSeries(db: Db, symbol: string, now: Date): Promise<SeriesPoint[]> {
@@ -145,6 +173,12 @@ export async function evaluateStandingOrders(
 
     const hit = evaluateOrder(order, points, now);
     if (!hit) continue;
+    if (
+      order.lastTriggeredAt &&
+      isRepeatedChange(hit, await lastReportedValueDate(db, row.owner_id, order.id))
+    ) {
+      continue;
+    }
 
     const labels = labelsFor(order.subjectKind, order.subject);
     const { title, body } = formatHit(hit, labels);

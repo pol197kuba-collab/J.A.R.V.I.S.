@@ -17,6 +17,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
 } from "lucide-react";
+import { warsawDate } from "@/lib/format/warsaw";
 import { cn } from "@/lib/utils";
 import {
   Sheet,
@@ -658,10 +659,10 @@ export function AdvisorSheet({
   const a = advice.data;
   const busy = advice.isFetching || deep.isPending;
   const todayDone = new Map<string, AdvisorJournalEntry>();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = warsawDate(new Date());
   for (const e of a?.journal ?? []) {
     const k = `${e.symbol}|${e.side}`;
-    if ((e.createdAt.slice(0, 10) === today || e.status === "open") && !todayDone.has(k))
+    if ((warsawDate(new Date(e.createdAt)) === today || e.status === "open") && !todayDone.has(k))
       todayDone.set(k, e);
   }
   const moodLean =

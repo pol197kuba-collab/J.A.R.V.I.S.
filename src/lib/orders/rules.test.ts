@@ -4,6 +4,7 @@ import {
   describeOrder,
   evaluateOrder,
   formatHit,
+  isRepeatedChange,
   isSilenced,
   type OrderCondition,
   type SeriesPoint,
@@ -248,5 +249,30 @@ describe("opis i meldunek", () => {
     expect(msg.title).toContain("ON Ekodiesel");
     expect(msg.body).toContain("daj znać, jak ON tąpnie");
     expect(msg.body).toContain("-6%");
+  });
+});
+
+describe("isRepeatedChange — ten sam ruch nie melduje się dwa razy", () => {
+  // Piątek 2026-09-18 spadek o 10%; w niedzielę ostatnim punktem jest wciąż piątek.
+  const friday = series("2026-09-18", [100, 90]);
+  const sunday = new Date("2026-09-20T18:00:00Z");
+  const drop = evaluateOrder(order({ condition: "change_pct_down" }), friday, sunday)!;
+
+  it("milczy, gdy piątkowy ruch był już zgłoszony", () => {
+    expect(isRepeatedChange(drop, "2026-09-18")).toBe(true);
+  });
+
+  it("melduje pierwszy raz i po nowym notowaniu", () => {
+    expect(isRepeatedChange(drop, null)).toBe(false);
+    expect(isRepeatedChange(drop, "2026-09-17")).toBe(false);
+  });
+
+  it("nie wycisza warunków poziomu", () => {
+    const level = evaluateOrder(
+      order({ condition: "level_below", threshold: 95 }),
+      friday,
+      sunday,
+    )!;
+    expect(isRepeatedChange(level, "2026-09-18")).toBe(false);
   });
 });

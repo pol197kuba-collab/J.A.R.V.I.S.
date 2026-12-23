@@ -8,6 +8,7 @@
 
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { fetchAllPages } from "@/lib/db/paginate";
 
 export type AgentPulseRow = {
   slug: string;
@@ -86,14 +87,17 @@ export const getSystemPulse = createServerFn({ method: "GET" })
 
     // Bounded to 7 days server-side (not just a row LIMIT) so a heavy user
     // can't silently truncate the 7d window before the 24h one is even full.
-    const { data: runsRaw } = await supabase
-      .from("agent_runs")
-      .select("agent_id, status, created_at, tokens_input, tokens_output")
-      .eq("user_id", userId)
-      .gte("created_at", new Date(D7).toISOString())
-      .order("created_at", { ascending: false })
-      .limit(5000);
-    const runs = runsRaw ?? [];
+    // Paged: PostgREST silently caps a single response at 1000 rows.
+    const runs = await fetchAllPages((from, to) =>
+      supabase
+        .from("agent_runs")
+        .select("id, agent_id, status, created_at, tokens_input, tokens_output")
+        .eq("user_id", userId)
+        .gte("created_at", new Date(D7).toISOString())
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(from, to),
+    );
 
     const { count: warnEvents24h } = await supabase
       .from("system_events")
