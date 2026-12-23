@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { LIVE_FALLBACK_MS } from "@/lib/realtime/liveTables";
 import { useLiveTables } from "@/lib/realtime/useLiveTables";
+import { dayFromDueAt, dueAtFromDay, editedDueAt } from "@/lib/tasks/dueDate";
 
 const GENERAL_GROUP_KEY = "__general__";
 const NO_PROJECT = "__none__";
@@ -118,12 +119,43 @@ function ProjectSelect({
   );
 }
 
+/** Due day picker shared by the "new task" form and inline edit; empty = no due date. */
+function DueDateInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <Input
+      type="date"
+      aria-label="Termin"
+      title="Termin"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className="h-8 w-[140px] font-mono text-xs [color-scheme:dark]"
+    />
+  );
+}
+
+/** Due day of an open task; past due in the warning color. */
+function DueLabel({ dueAt }: { dueAt: string }) {
+  const overdue = new Date(dueAt).getTime() < Date.now();
+  return (
+    <span
+      title={overdue ? "Po terminie" : "Termin"}
+      style={overdue ? { color: "var(--warning)" } : undefined}
+    >
+      {new Date(dueAt).toLocaleDateString()}
+    </span>
+  );
+}
+
 type EditState = {
   title: string;
   details: string;
   priority: number;
   assigneeSlug: string;
   projectId: string;
+  /** YYYY-MM-DD, or "" for no due date. */
+  dueDay: string;
+  /** The stored moment, kept as is when the day is not changed. */
+  dueAt: string | null;
 };
 
 type EditFormProps = {
@@ -165,6 +197,7 @@ function TaskEditForm({ edit, setEdit, projects, onSave, onCancel, saving }: Edi
           className="h-8 w-[120px] font-mono text-xs"
           placeholder="assignee slug…"
         />
+        <DueDateInput value={edit.dueDay} onChange={(v) => setEdit({ ...edit, dueDay: v })} />
         <div className="flex items-center gap-1">
           {[1, 2, 3, 4, 5].map((p) => (
             <button
@@ -253,6 +286,9 @@ function CompactTaskRow({ t, actions }: { t: Task; actions: RowActions }) {
         <div className="mt-0.5 flex items-center gap-2 font-display text-[8px] uppercase tracking-widest text-muted-foreground">
           <span style={{ color: priorityColor(t.priority) }}>P{t.priority}</span>
           <span className="truncate">{t.assigneeSlug ?? "—"}</span>
+          {t.dueAt && t.status !== "done" && t.status !== "cancelled" && (
+            <DueLabel dueAt={t.dueAt} />
+          )}
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1.5 opacity-0 transition group-hover/task:opacity-100">
@@ -362,20 +398,32 @@ function TasksPage() {
   const [newTitle, setNewTitle] = useState("");
   const [newPriority, setNewPriority] = useState(3);
   const [newProjectId, setNewProjectId] = useState(NO_PROJECT);
+  const [newDueDay, setNewDueDay] = useState("");
 
   const createTaskMut = useMutation({
-    mutationFn: (input: { title: string; priority: number; projectId?: string }) =>
+    mutationFn: (input: { title: string; priority: number; projectId?: string; dueAt?: string }) =>
       create({ data: input }),
     onSuccess: () => {
       setNewTitle("");
       setNewPriority(3);
       setNewProjectId(NO_PROJECT);
+      setNewDueDay("");
       setTaskFormOpen(false);
       invalidate();
       toast.success("Task added");
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : String(err)),
   });
+
+  const submitNewTask = () => {
+    if (!newTitle.trim() || createTaskMut.isPending) return;
+    createTaskMut.mutate({
+      title: newTitle.trim(),
+      priority: newPriority,
+      projectId: newProjectId === NO_PROJECT ? undefined : newProjectId,
+      dueAt: dueAtFromDay(newDueDay) ?? undefined,
+    });
+  };
 
   // ---------- + New project ----------
   const [projectFormOpen, setProjectFormOpen] = useState(false);
@@ -414,6 +462,8 @@ function TasksPage() {
       priority: t.priority,
       assigneeSlug: t.assigneeSlug ?? "",
       projectId: t.projectId ?? NO_PROJECT,
+      dueDay: dayFromDueAt(t.dueAt),
+      dueAt: t.dueAt,
     });
   };
   const cancelEdit = () => {
@@ -429,6 +479,7 @@ function TasksPage() {
       priority: number;
       assigneeSlug: string;
       projectId: string;
+      dueAt: string | null;
     }) =>
       update({
         data: {
@@ -438,6 +489,7 @@ function TasksPage() {
           priority: input.priority,
           assigneeSlug: input.assigneeSlug || null,
           projectId: input.projectId === NO_PROJECT ? null : input.projectId,
+          dueAt: input.dueAt,
         },
       }),
     onSuccess: () => {
@@ -457,6 +509,7 @@ function TasksPage() {
       priority: edit.priority,
       assigneeSlug: edit.assigneeSlug.trim(),
       projectId: edit.projectId,
+      dueAt: editedDueAt(edit.dueDay, edit.dueAt),
     });
   };
 
@@ -582,16 +635,11 @@ function TasksPage() {
               maxLength={200}
               className="min-w-[160px] flex-1 font-mono text-xs @max-[420px]:w-full @max-[420px]:flex-none"
               onKeyDown={(e) => {
-                if (e.key === "Enter" && newTitle.trim() && !createTaskMut.isPending) {
-                  createTaskMut.mutate({
-                    title: newTitle.trim(),
-                    priority: newPriority,
-                    projectId: newProjectId === NO_PROJECT ? undefined : newProjectId,
-                  });
-                }
+                if (e.key === "Enter") submitNewTask();
               }}
             />
             <ProjectSelect value={newProjectId} onChange={setNewProjectId} projects={projects} />
+            <DueDateInput value={newDueDay} onChange={setNewDueDay} />
             <div className="flex items-center gap-1">
               {[1, 2, 3, 4, 5].map((p) => (
                 <button
@@ -615,13 +663,7 @@ function TasksPage() {
             <Button
               size="sm"
               disabled={!newTitle.trim() || createTaskMut.isPending}
-              onClick={() =>
-                createTaskMut.mutate({
-                  title: newTitle.trim(),
-                  priority: newPriority,
-                  projectId: newProjectId === NO_PROJECT ? undefined : newProjectId,
-                })
-              }
+              onClick={submitNewTask}
             >
               {createTaskMut.isPending ? "Adding…" : "Add"}
             </Button>
@@ -721,13 +763,17 @@ function TasksPage() {
                     </span>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-muted-foreground">
-                        {t.status === "done" || t.status === "cancelled"
-                          ? t.completedAt
-                            ? new Date(t.completedAt).toLocaleDateString()
-                            : "—"
-                          : t.dueAt
-                            ? new Date(t.dueAt).toLocaleDateString()
-                            : "—"}
+                        {t.status === "done" || t.status === "cancelled" ? (
+                          t.completedAt ? (
+                            new Date(t.completedAt).toLocaleDateString()
+                          ) : (
+                            "—"
+                          )
+                        ) : t.dueAt ? (
+                          <DueLabel dueAt={t.dueAt} />
+                        ) : (
+                          "—"
+                        )}
                       </span>
                       <div className="flex shrink-0 items-center gap-2 opacity-0 transition group-hover:opacity-100">
                         {(t.status === "todo" || t.status === "in_progress") && (
