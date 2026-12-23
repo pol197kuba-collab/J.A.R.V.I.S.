@@ -89,10 +89,9 @@ async function main(): Promise<number> {
       const facts = commuteFacts(outcome.result, settings);
       const decision = decideAlert(direction, facts, settings, state, now);
       state = decision.state;
-      job.notice(
-        `${label}: ${facts.durationMin} min, opóźnienie ${facts.delayMin ?? "?"} min — ` +
-          (decision.send ? "alert" : "bez alertu"),
-      );
+      // Repozytorium jest publiczne, więc log przebiegu też: bez czasów
+      // przejazdu i opóźnień. Liczby są w aplikacji (/situation-room).
+      job.notice(`${label}: trasa policzona`);
       if (decision.send) {
         const res = await notifyOwner(db, ownerId, {
           kind: "commute_alert",
@@ -110,9 +109,9 @@ async function main(): Promise<number> {
         else if (res.push?.skipped === "secrets_read_failed") {
           await job.fail(`${label} — push`, "nie udało się odczytać kluczy VAPID");
         }
-        done.push(`${label}: ${facts.durationMin} min, alert wysłany`);
+        done.push(`${label}: alert wysłany`);
       } else {
-        done.push(`${label}: ${facts.durationMin} min, bez alertu`);
+        done.push(`${label}: bez alertu`);
       }
     } catch (err) {
       await job.fail(label, err instanceof Error ? err.message : String(err));

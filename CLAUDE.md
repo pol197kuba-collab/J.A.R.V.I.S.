@@ -519,3 +519,12 @@ Home-screen widgets open the app by URL. `?listen=1` on any route starts one
 voice command as soon as the page loads (`src/lib/widgets/launch.ts`, read
 once by `GlobalVoiceCommand`, then stripped from the address bar). Keep the
 param name stable: widgets already on phones use it.
+
+## Logi jobów są publiczne
+
+Repozytorium jest publiczne, więc każdy może przeczytać log przebiegu Actions.
+W `scripts/` wypisuj tylko stan i liczniki („trasa policzona”, „80 newsów”),
+nigdy dane właściciela: czasów i adresów dojazdu, treści notatek i wspomnień,
+nazw gromad z Mózgu, treści briefingu. Szczegóły zapisuj do bazy
+(`system_events`). Wyjątki, bo czyta je zaplanowane zadanie widgetów albo
+diagnoza: linie `widget-…` i raport Market diagnose.
