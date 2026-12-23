@@ -37,13 +37,24 @@ describe("isPrivateIp", () => {
       "192.168.255.255",
       "169.254.169.254", // cloud metadata endpoint
       "0.0.0.0",
+      "100.64.0.1", // carrier-grade NAT
+      "100.127.255.255",
+      "224.0.0.1", // multicast
+      "255.255.255.255",
     ]) {
       expect(isPrivateIp(ip), ip).toBe(true);
     }
   });
 
   it("allows public IPv4 addresses, including 172.x outside /12", () => {
-    for (const ip of ["8.8.8.8", "93.184.216.34", "172.15.0.1", "172.32.0.1", "1.1.1.1"]) {
+    for (const ip of [
+      "8.8.8.8",
+      "93.184.216.34",
+      "172.15.0.1",
+      "172.32.0.1",
+      "100.128.0.1",
+      "1.1.1.1",
+    ]) {
       expect(isPrivateIp(ip), ip).toBe(false);
     }
   });
