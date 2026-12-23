@@ -14,6 +14,11 @@ export async function login(page: Page): Promise<void> {
 
 /** Przejście wewnątrz aplikacji paletą modułów Ctrl+K (przeładowanie wróciłoby do /jarvis). */
 export async function openModule(page: Page, title: string, path: string): Promise<void> {
+  // W trakcie animacji przejścia aplikacja celowo ignoruje wybór modułu, a adres
+  // zmienia się jeszcze przed jej końcem. Menu boczne odblokowuje się razem z paletą.
+  await expect(page.locator('[data-sidebar="menu-button"]').first()).toBeEnabled({
+    timeout: 30_000,
+  });
   await page.keyboard.press("Control+k");
   await page.getByPlaceholder("Przejdź do modułu…").fill(title);
   // Konkretna pozycja, nie pierwsza z listy — „Mózg” też pasuje do „notatki”
