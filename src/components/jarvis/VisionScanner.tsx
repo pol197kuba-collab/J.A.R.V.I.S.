@@ -139,6 +139,8 @@ export function VisionScanner() {
   // Voice-command bridge: scan queued before the camera finished booting.
   const wantScanRef = useRef(false);
 
+  const mountedRef = useRef(false);
+
   const stopStream = useCallback(() => {
     const s = streamRef.current;
     if (s) s.getTracks().forEach((t) => t.stop());
@@ -180,6 +182,13 @@ export function VisionScanner() {
       };
       try {
         const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        // Zgoda mogła przyjść już po wyjściu z modułu albo po schowaniu karty:
+        // sprzątanie minęło, więc kamerę trzeba wyłączyć tutaj. Po powrocie na
+        // kartę uruchomi ją od nowa obsługa visibilitychange.
+        if (!mountedRef.current || document.visibilityState === "hidden") {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
         streamRef.current = stream;
         const video = videoRef.current;
         if (video) {
@@ -255,8 +264,10 @@ export function VisionScanner() {
 
   // Initial mount
   useEffect(() => {
+    mountedRef.current = true;
     void start({ facingMode: "environment" });
     return () => {
+      mountedRef.current = false;
       stopStream();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

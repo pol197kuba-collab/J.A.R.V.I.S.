@@ -1,6 +1,7 @@
 // Narzędzia agentów — brief. Wydzielone z tools.server.ts (plan naprawczy, etap 4);
 // lista wszystkich narzędzi i rejestr z bazy: tools.server.ts.
 
+import { warsawDate } from "@/lib/format/warsaw";
 import type { Tool } from "./shared.server";
 
 // ---------------------------------------------------------------------------
@@ -32,12 +33,12 @@ export const readDailyBriefTool: Tool = {
     if (!data) {
       return {
         error: "no_brief",
-        hint: "Briefing jeszcze nie powstał. Nocny przebieg składa go o 7:45; użytkownik może też złożyć go teraz przyciskiem na pulpicie.",
+        hint: "Briefing jeszcze nie powstał. Powstaje rano o godzinie z Ustawień; użytkownik może też złożyć go teraz przyciskiem na pulpicie.",
       };
     }
 
     const { parseSections } = await import("@/lib/brief/build.server");
-    const today = new Date().toISOString().slice(0, 10);
+    const today = warsawDate(new Date());
     return {
       brief_date: data.brief_date,
       // Model ma powiedzieć wprost, gdy czyta wczorajszą rubrykę — inaczej
