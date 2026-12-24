@@ -45,6 +45,19 @@ export async function insertNoteOutsideApp(title: string, body: string): Promise
   if (!res.ok) throw new Error(`Zapis notatki spoza aplikacji: ${await res.text()}`);
 }
 
+/** Dane widgetu tak, jak zapisuje je job Commute Watch. */
+export async function saveCommuteFeedAsJob(data: unknown): Promise<void> {
+  const { url, headers } = localDb();
+  const ownerId = await findTestUserId();
+  if (!ownerId) throw new Error("Brak konta testowego.");
+  const res = await fetch(`${url}/rest/v1/widget_feeds?on_conflict=owner_id,name`, {
+    method: "POST",
+    headers: { ...headers, Prefer: "resolution=merge-duplicates" },
+    body: JSON.stringify({ owner_id: ownerId, name: "commute", data }),
+  });
+  if (!res.ok) throw new Error(`Zapis danych widgetu: ${await res.text()}`);
+}
+
 /** Czy narzędzie jest włączone agentowi konta testowego (wiersz w agent_tools). */
 export async function isToolEnabledFor(agentSlug: string, toolSlug: string): Promise<boolean> {
   const { url, headers } = localDb();

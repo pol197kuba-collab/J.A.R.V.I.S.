@@ -2666,11 +2666,54 @@ export type Database = {
         }
         Relationships: []
       }
+      widget_feeds: {
+        Row: {
+          data: Json
+          name: string
+          owner_id: string
+          updated_at: string
+        }
+        Insert: {
+          data: Json
+          name: string
+          owner_id: string
+          updated_at?: string
+        }
+        Update: {
+          data?: Json
+          name?: string
+          owner_id?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      widget_keys: {
+        Row: {
+          created_at: string
+          key_hash: string
+          owner_id: string
+        }
+        Insert: {
+          created_at?: string
+          key_hash: string
+          owner_id: string
+        }
+        Update: {
+          created_at?: string
+          key_hash?: string
+          owner_id?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
     }
     Functions: {
+      widget_feed: {
+        Args: { p_key: string; p_name: string }
+        Returns: Json
+      }
       job_dispatch_status: {
         Args: never
         Returns: {

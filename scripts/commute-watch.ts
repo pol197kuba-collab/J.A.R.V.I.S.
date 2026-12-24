@@ -20,6 +20,7 @@ import { notifyOwner } from "../src/lib/notifications/notify.server";
 import type { CommuteDirection } from "../src/lib/commute/types";
 import { startJob } from "../src/lib/jobs/jobRun";
 import { commuteWidgetLeg, type CommuteWidgetLeg } from "../src/lib/widgets/feed";
+import { saveWidgetFeed } from "../src/lib/widgets/feed.server";
 
 const DIRECTION_PL: Record<CommuteDirection, string> = { to: "do pracy", back: "do domu" };
 
@@ -43,8 +44,8 @@ async function main(): Promise<number> {
 
   // Tryb widgetu (workflow_dispatch z widget=true): oba kierunki niezależnie
   // od okna — żywy ruch w oknie, poza nim prognoza na zaplanowaną godzinę
-  // (planDeparture) — bez alertów i bez zmiany stanu. Jedna linia JSON dla
-  // zaplanowanego zadania Claude, które zasila widget „Dojazd” na telefonie.
+  // (planDeparture) — bez alertów i bez zmiany stanu. Wynik idzie do bazy
+  // (widget_feeds), skąd bierze go widget „Dojazd” na telefonie.
   if (process.env.COMMUTE_WIDGET === "true") {
     const legs: CommuteWidgetLeg[] = [];
     for (const direction of ["to", "back"] as CommuteDirection[]) {
@@ -67,7 +68,14 @@ async function main(): Promise<number> {
         );
       }
     }
-    job.notice(`widget-commute ${JSON.stringify({ legs })}`);
+    // Bez żadnego kierunku zostają poprzednie dane — widget pokazuje ich wiek.
+    if (legs.length > 0) {
+      try {
+        await saveWidgetFeed(db, ownerId, "commute", { legs });
+      } catch (err) {
+        await job.fail("widget — zapis", err instanceof Error ? err.message : String(err));
+      }
+    }
     return job.finish(`Widget: ${legs.length} z 2 kierunków.`);
   }
 

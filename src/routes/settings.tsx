@@ -7,6 +7,7 @@ import { UiModeSettings } from "@/components/jarvis/UiModeSettings";
 import { PushToggle } from "@/components/jarvis/orders/PushToggle";
 import { BriefScheduleControls } from "@/components/jarvis/brief/BriefScheduleControls";
 import { ApiKeysSection } from "@/components/jarvis/settings/ApiKeysSection";
+import { WidgetKeyPanel } from "@/components/jarvis/settings/WidgetKeyPanel";
 import { AgentToolsSummary } from "@/components/jarvis/agents/AgentToolsSummary";
 import { CommuteSettingsPanel } from "@/components/jarvis/commute/CommuteSettingsPanel";
 import { useAudioSettings } from "@/lib/audio/useAudioSettings";
@@ -246,6 +247,7 @@ function NotificationsSection() {
           <BriefDelivery />
         </div>
       </HudPanel>
+      <WidgetKeyPanel index={3} />
     </div>
   );
 }
