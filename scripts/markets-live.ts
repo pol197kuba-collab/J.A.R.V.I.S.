@@ -312,7 +312,8 @@ async function main() {
         ),
       );
     }
-    notice(`alarm ${a.symbol} (${a.side}): ${decision.action} — ${decision.reasonPl ?? ""}`);
+    // Kierunek pozycji i uzasadnienie są w market_live_events; log jest publiczny.
+    notice(`alarm ${a.symbol}: ${decision.action}`);
   }
 
   // ---------- 5. zapis funduszu ----------

@@ -269,11 +269,9 @@ async function main(): Promise<void> {
     const fund = await recomputeFund(db, ownerId);
     if (fund.start === null) notice("fundusz: brak prognoz — nic do przeliczenia");
     else {
-      const ranking = [...fund.players]
-        .sort((a, b) => b.returnPct - a.returnPct)
-        .map((p) => `${p.label} ${p.returnPct >= 0 ? "+" : ""}${p.returnPct.toFixed(2)}%`)
-        .join(", ");
-      notice(`fundusz (od ${fund.start}): ${ranking}`);
+      // Log jest publiczny (publiczne repozytorium): wyniki tylko w linii
+      // widgetu niżej, którą czyta zaplanowane zadanie.
+      notice(`fundusz: przeliczony, ${fund.players.length} graczy`);
       // Jedna linia JSON dla widgetu „Ranking botów” na telefonie: zaplanowane
       // zadanie Claude czyta ją z logu przebiegu (gh api) i przenosi do widgetu.
       notice(`widget-fund ${JSON.stringify(fundWidgetLine(fund))}`);
@@ -290,8 +288,7 @@ async function main(): Promise<void> {
     const diag = await recomputeDiagnosis(db, ownerId, "job");
     notice(
       diag
-        ? `diagnoza: ${diag.report.findings.length} ustaleń, ` +
-            `A/B wniosków ${Math.round(diag.report.ab.deltaPln)} zł (${diag.report.ab.pairs} par)`
+        ? `diagnoza: ${diag.report.findings.length} ustaleń, A/B na ${diag.report.ab.pairs} parach`
         : "diagnoza: brak prognoz w grze",
     );
   } catch (err) {

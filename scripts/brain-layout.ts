@@ -185,7 +185,9 @@ async function main(): Promise<void> {
       `${insights.orphans.length} samotnych gwiazd, ` +
       `${insights.clustersWithoutNote.length} gromad bez notatki`,
   );
-  for (const c of clusters) {
+  // Nazwy gromad pochodzą z notatek i wspomnień, a log Actions jest publiczny
+  // (publiczne repozytorium) — wypisujemy je tylko przy uruchomieniu lokalnym.
+  for (const c of process.env.GITHUB_ACTIONS ? [] : clusters) {
     const size = layout.points.filter((p) => p.cluster_id === c.cluster_id).length;
     console.log(`  • ${c.name} — ${size}`);
   }
