@@ -151,6 +151,7 @@ const UpdateInput = z.object({
   details: z.string().max(20_000).optional(),
   assigneeSlug: z.string().max(60).nullable().optional(),
   projectId: z.string().uuid().nullable().optional(),
+  dueAt: z.string().datetime({ offset: true }).nullable().optional(),
 });
 
 export const updateTask = createServerFn({ method: "POST" })
@@ -171,6 +172,7 @@ export const updateTask = createServerFn({ method: "POST" })
     if (data.details !== undefined) patch.details = data.details;
     if (data.assigneeSlug !== undefined) patch.assignee_slug = data.assigneeSlug?.trim() || null;
     if (data.projectId !== undefined) patch.project_id = data.projectId;
+    if (data.dueAt !== undefined) patch.due_at = data.dueAt;
 
     const { data: row, error } = await supabase
       .from("tasks")
