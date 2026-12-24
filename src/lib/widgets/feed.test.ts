@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commuteWidgetLeg, fundWidgetLine } from "./feed";
+import { commuteWidgetLeg, fundWidgetLine, widgetTaskText } from "./feed";
 
 describe("fundWidgetLine", () => {
   it("sortuje od najlepszego, liczy zł od kapitału startowego i oznacza graczy odniesienia", () => {
@@ -75,5 +75,18 @@ describe("commuteWidgetLeg", () => {
       { what: "Korek · S8, Konotopa → Puławska", delay: 6 },
       { what: "Roboty · A2", delay: null },
     ]);
+  });
+});
+
+describe("widgetTaskText", () => {
+  const access = { url: "https://baza.test", publishableKey: "sb_pub", key: "jwk_tajny" };
+
+  it("każdy widget czyta tylko swój zestaw danych z bazy, nie z logu przebiegu", () => {
+    for (const name of ["commute", "fund"] as const) {
+      const text = widgetTaskText(name, access);
+      expect(text).toContain("https://baza.test/rest/v1/rpc/widget_feed");
+      expect(text).toContain(`{"p_key":"jwk_tajny","p_name":"${name}"}`);
+      expect(text).not.toContain("/logs");
+    }
   });
 });

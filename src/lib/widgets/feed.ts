@@ -1,10 +1,11 @@
 // Linie danych dla widgetów J.A.R.V.I.S. na telefonie (Android, aplikacja Claude).
 //
-// Widget nie może trzymać klucza do bazy, więc dane idą okrężnie: job
-// (Market Grid, Commute Watch) wypisuje JEDNĄ linię `::notice::widget-<nazwa> {json}`,
-// a zaplanowane zadanie Claude czyta ją z logu przebiegu (gh api) i
-// publikuje jako data.json widgetu. Czyste funkcje, bez I/O — kształt jest
-// kontraktem z zadaniem, więc ma testy. Zmiana kluczy = zmiana zadania.
+// Job (Market Grid, Commute Watch) zapisuje dane w tabeli widget_feeds
+// (feed.server.ts), a zaplanowane zadanie Claude odczytuje je funkcją
+// widget_feed osobnym kluczem i publikuje jako data.json widgetu. NIGDY przez
+// log przebiegu: repozytorium jest publiczne. Czyste funkcje, bez I/O —
+// kształt jest kontraktem z zadaniem, więc ma testy. Zmiana kluczy = zmiana
+// zadania.
 
 import type { FundSummary } from "@/lib/fund/fund.server";
 import type { CommuteFacts } from "@/lib/commute/brief";
@@ -92,4 +93,43 @@ export function commuteWidgetLeg(
           }
         : null,
   };
+}
+
+export type WidgetFeedName = "commute" | "fund";
+
+/**
+ * Tekst do wklejenia w zaplanowane zadanie widgetu, w miejsce opisu źródła
+ * danych. Klucz widać tylko raz, zaraz po utworzeniu, więc instrukcja powstaje
+ * gotowa razem z nim.
+ */
+export function widgetTaskText(
+  name: WidgetFeedName,
+  access: { url: string; publishableKey: string; key: string },
+): string {
+  const read =
+    `curl -sS -X POST "${access.url}/rest/v1/rpc/widget_feed" ` +
+    `-H "apikey: ${access.publishableKey}" -H "Content-Type: application/json" ` +
+    `-d '{"p_key":"${access.key}","p_name":"${name}"}'`;
+  const rules =
+    `Klucza nie wypisuj i nie zapisuj w data.json. Gdy odpowiedź to null albo błąd, ` +
+    `niczego nie publikuj (widget zostaje z ostatnimi danymi).`;
+  if (name === "fund") {
+    return (
+      `Zasil widget "Ranking botów" danymi funduszu botów z aplikacji J.A.R.V.I.S. ` +
+      `1) Uruchom: ${read} 2) Odpowiedź to {"at", "data"}; w data są start i players[] z name, pct, ` +
+      `pln, day, trades, ref. Przepisz wartości bez zmian (bez trades), posortowane od najwyższego ` +
+      `pct. "at" to "at" z odpowiedzi, w UTC. Nazwy graczy zostaw po polsku. ${rules}`
+    );
+  }
+  return (
+    `Zasil widget "Dojazd" danymi dojazdu do pracy i powrotu z aplikacji J.A.R.V.I.S. ` +
+    `1) Zapamiętaj bieżący czas UTC i uruchom przeliczenie: gh api -X POST ` +
+    `repos/pol197kuba-collab/J.A.R.V.I.S./actions/workflows/commute-watch.yml/dispatches ` +
+    `-f ref=main -f "inputs[widget]=true". Ten tryb tylko liczy trasy i niczego nie wysyła. ` +
+    `2) Co ok. 30 s (najwyżej 8 razy) uruchom: ${read} aż "at" w odpowiedzi będzie późniejsze niż ` +
+    `zapamiętany czas. 3) Odpowiedź to {"at", "data"}; w data jest legs[] z dir ("to" = do pracy, ` +
+    `"back" = powrót), depart, arrive, min, delay, leaveBy, live, date, incidents[{what, delay}], ` +
+    `detour ({via, saves} albo null). Przepisz wartości bez zmian. "at" to "at" z odpowiedzi, w UTC. ` +
+    `Gdy "at" nie zrobi się nowsze, niczego nie publikuj. ${rules}`
+  );
 }

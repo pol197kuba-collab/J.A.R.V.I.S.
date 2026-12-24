@@ -526,5 +526,6 @@ Repozytorium jest publiczne, więc każdy może przeczytać log przebiegu Action
 W `scripts/` wypisuj tylko stan i liczniki („trasa policzona”, „80 newsów”),
 nigdy dane właściciela: czasów i adresów dojazdu, treści notatek i wspomnień,
 nazw gromad z Mózgu, treści briefingu. Szczegóły zapisuj do bazy
-(`system_events`). Wyjątki, bo czyta je zaplanowane zadanie widgetów albo
-diagnoza: linie `widget-…` i raport Market diagnose.
+(`system_events`), a dane widgetów do `widget_feeds` (czyta je zaplanowane
+zadanie osobnym kluczem z Ustawień → Powiadomienia). Wyjątek: raport Market
+diagnose, uruchamiany ręcznie, trafia do logu w całości.

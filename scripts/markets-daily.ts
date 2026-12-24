@@ -53,6 +53,7 @@ import {
 import { DAILY_TOKEN_BUDGET, warsawDay } from "../src/lib/markets/budget";
 import { startJob } from "../src/lib/jobs/jobRun";
 import { fundWidgetLine } from "../src/lib/widgets/feed";
+import { saveWidgetFeed } from "../src/lib/widgets/feed.server";
 
 const args = new Set(process.argv.slice(2));
 const DRY_RUN = args.has("--dry-run");
@@ -269,12 +270,10 @@ async function main(): Promise<void> {
     const fund = await recomputeFund(db, ownerId);
     if (fund.start === null) notice("fundusz: brak prognoz — nic do przeliczenia");
     else {
-      // Log jest publiczny (publiczne repozytorium): wyniki tylko w linii
-      // widgetu niżej, którą czyta zaplanowane zadanie.
+      // Log jest publiczny (publiczne repozytorium): wyniki tylko w bazie,
+      // skąd bierze je też widget „Ranking botów” na telefonie.
       notice(`fundusz: przeliczony, ${fund.players.length} graczy`);
-      // Jedna linia JSON dla widgetu „Ranking botów” na telefonie: zaplanowane
-      // zadanie Claude czyta ją z logu przebiegu (gh api) i przenosi do widgetu.
-      notice(`widget-fund ${JSON.stringify(fundWidgetLine(fund))}`);
+      await saveWidgetFeed(db, ownerId, "fund", fundWidgetLine(fund));
     }
   } catch (err) {
     await report("fundusz", err instanceof Error ? err.message : String(err));
