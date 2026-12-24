@@ -51,13 +51,8 @@ export {
   bringsUntrustedContent,
   toolRisk,
 } from "./tools/shared.server";
-export {
-  FETCH_MAX_BYTES,
-  FETCH_TIMEOUT_MS,
-  isBlockedTarget,
-  isPrivateIp,
-  isTextualContentType,
-} from "./tools/web.server";
+export { FETCH_MAX_BYTES, FETCH_TIMEOUT_MS, isTextualContentType } from "./tools/web.server";
+export { isBlockedTarget, isPrivateIp } from "./netGuard.server";
 // Embeddingi żyją w src/lib/ai/embed.ts (współdzielone z nocnym skryptem
 // Mózgu 3D); re-eksport zostaje, bo documents.functions.ts importuje je stąd.
 export { embedText, toVectorLiteral } from "@/lib/ai/embed";

@@ -47,6 +47,7 @@ const PptxGenClass: typeof PptxGen = unwrapDefault(PptxGen);
 import { AlignmentType, Document, HeadingLevel, ImageRun, Packer, Paragraph, TextRun } from "docx";
 import { isOnTopic } from "./imageRelevance";
 import { DEFAULT_GEMINI_MODEL } from "./models";
+import { safeFetch } from "./netGuard.server";
 import { DOC_COLORS, DOC_FONTS, DECK_SLIDE } from "./docTheme";
 import {
   blocksOf,
@@ -158,7 +159,7 @@ async function fetchWebImage(query: string, note: Note): Promise<DocImage | null
         continue;
       }
       try {
-        const imgRes = await fetch(url, {
+        const imgRes = await safeFetch(url, {
           signal: ctrl.signal,
           headers: { "User-Agent": USER_AGENT },
         });
@@ -233,7 +234,7 @@ async function wikipediaSummaryImage(
     return null;
   }
 
-  const imgRes = await fetch(imageUrl, {
+  const imgRes = await safeFetch(imageUrl, {
     signal: ctrl.signal,
     headers: { "User-Agent": USER_AGENT },
   });
@@ -345,7 +346,7 @@ async function fetchGoogleCseImage(
         continue;
       }
       try {
-        const imgRes = await fetch(link, {
+        const imgRes = await safeFetch(link, {
           signal: ctrl.signal,
           headers: { "User-Agent": USER_AGENT },
         });
@@ -444,7 +445,7 @@ export async function fetchWebSearchOgImage(
     let offTopicPages = 0;
     for (const pageUrl of urls) {
       try {
-        const pageRes = await fetch(pageUrl, {
+        const pageRes = await safeFetch(pageUrl, {
           signal: ctrl.signal,
           headers: { "User-Agent": USER_AGENT },
         });
@@ -466,7 +467,7 @@ export async function fetchWebSearchOgImage(
         const imageUrl = match?.[1];
         if (!imageUrl || !/^https?:\/\//i.test(imageUrl)) continue;
 
-        const imgRes = await fetch(imageUrl, {
+        const imgRes = await safeFetch(imageUrl, {
           signal: ctrl.signal,
           headers: { "User-Agent": USER_AGENT },
         });
@@ -535,7 +536,7 @@ async function pageOgImage(
   requireTopic: boolean,
 ): Promise<DocImage | null> {
   if (!isFetchableUrl(pageUrl)) return null;
-  const pageRes = await fetch(pageUrl, {
+  const pageRes = await safeFetch(pageUrl, {
     signal: ctrl.signal,
     headers: { "User-Agent": USER_AGENT },
   });
@@ -560,7 +561,7 @@ async function pageOgImage(
     return null;
   }
 
-  const imgRes = await fetch(imageUrl, {
+  const imgRes = await safeFetch(imageUrl, {
     signal: ctrl.signal,
     headers: { "User-Agent": USER_AGENT },
   });
